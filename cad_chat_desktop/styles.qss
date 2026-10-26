@@ -1,0 +1,737 @@
+/* CAD 绘图工作台 · 浅色专业主题
+ * 设计令牌（改配色只改这里，别散落到各选择器）：
+ *   背景 app #f4f6fb / 面板 #ffffff / 分隔 #e3e7ef
+ *   文字 主 #111827 / 次 #5b6472 / 弱 #8b94a3
+ *   主色 #2563eb / 成功 #047857 / 危险 #b42318 / 提醒 #b54708
+ *   圆角 10 / 间距基准 8
+ * 中文字体必须显式列出，否则只写 Segoe UI 时中文按系统兜底，字号观感会漂。
+ */
+
+* {
+    font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    font-size: 10.5pt;
+    color: #111827;
+}
+
+QMainWindow, QDialog {
+    background: #f4f6fb;
+}
+
+/* ---------- 骨架 ---------- */
+
+#MainSplitter::handle {
+    background: #e3e7ef;
+    width: 1px;
+}
+
+#MainSplitter::handle:hover {
+    background: #b9c4ff;
+}
+
+#ChatPane, #RightPanel {
+    background: transparent;
+}
+
+#TopBar {
+    background: #ffffff;
+    border: 1px solid #e3e7ef;
+    border-radius: 10px;
+}
+
+#Composer {
+    background: #ffffff;
+    border: 1px solid #e3e7ef;
+    border-radius: 12px;
+}
+
+#ChatColumn, #ChatHolder {
+    background: #f4f6fb;
+    border: none;
+}
+
+/* ---------- 左栏会话 ---------- */
+
+#SessionRail {
+    background: #ffffff;
+    border-right: 1px solid #e3e7ef;
+}
+
+#RailTitle {
+    font-weight: 600;
+    color: #111827;
+}
+
+#RailHint {
+    color: #8b94a3;
+    font-size: 8.5pt;
+}
+
+#BtnNewSession {
+    background: #eef2ff;
+    border: 1px solid #cdd8ff;
+    border-radius: 8px;
+    padding: 3px 8px;
+    color: #1d4ed8;
+    font-weight: 600;
+}
+
+#BtnNewSession:hover {
+    background: #e2e9ff;
+}
+
+#RailSearch, QLineEdit {
+    background: #ffffff;
+    border: 1px solid #d9dee8;
+    border-radius: 8px;
+    padding: 5px 8px;
+}
+
+#RailSearch:focus, QLineEdit:focus {
+    border: 1px solid #93b4fd;
+}
+
+#SessionList {
+    background: transparent;
+    border: none;
+    outline: none;
+}
+
+#SessionList::item {
+    padding: 7px 8px;
+    border-radius: 8px;
+    color: #374151;
+}
+
+#SessionList::item:hover {
+    background: #f2f5fb;
+}
+
+#SessionList::item:selected {
+    background: #eef2ff;
+    color: #1d4ed8;
+    font-weight: 600;
+}
+
+/* ---------- 按钮 ---------- */
+
+QPushButton {
+    background: #ffffff;
+    border: 1px solid #d9dee8;
+    border-radius: 8px;
+    padding: 6px 12px;
+}
+
+QPushButton:hover {
+    background: #f4f7ff;
+    border-color: #b8c6ff;
+}
+
+QPushButton:pressed {
+    background: #e9efff;
+}
+
+QPushButton:checked {
+    background: #eef2ff;
+    border-color: #a9bcff;
+}
+
+#BtnSend {
+    background: #2563eb;
+    border: 1px solid #2563eb;
+    color: #ffffff;
+    font-weight: 600;
+    padding: 6px 18px;
+}
+
+#BtnSend:hover {
+    background: #1d4ed8;
+}
+
+#BtnSend:disabled {
+    background: #dfe3ec;
+    border-color: #dfe3ec;
+    color: #9aa3b2;
+}
+
+#BtnStop {
+    background: #fff4f2;
+    border: 1px solid #ffcfc7;
+    color: #b42318;
+    font-weight: 600;
+}
+
+#BtnStop:hover {
+    background: #ffe4e0;
+}
+
+#BtnStop:disabled {
+    background: #f6f7fa;
+    border-color: #e6e8ef;
+    color: #b6bccb;
+}
+
+QPushButton:disabled, QComboBox:disabled, QToolButton:disabled {
+    color: #b6bccb;
+    background: #f4f5f8;
+    border: 1px solid #e6e8ef;
+}
+
+#TopBar QPushButton:disabled {
+    color: #b6bccb;
+    background: #f7f8fb;
+}
+
+QToolButton {
+    background: transparent;
+    border: none;
+    padding: 3px 6px;
+}
+
+/* ---------- 连接状态胶囊 ---------- */
+
+#ServiceChip {
+    border: 1px solid #e3e7ef;
+    border-radius: 999px;
+    padding: 3px 10px;
+    background: #ffffff;
+}
+
+#ServiceChip_ok {
+    border: 1px solid #b7e4c7;
+    border-radius: 999px;
+    padding: 3px 10px;
+    background: #f0fdf4;
+    color: #047857;
+}
+
+#ServiceChip_fail {
+    border: 1px solid #ffcfc7;
+    border-radius: 999px;
+    padding: 3px 10px;
+    background: #fff4f2;
+    color: #b42318;
+}
+
+#ServiceChip_na {
+    border: 1px solid #e3e7ef;
+    border-radius: 999px;
+    padding: 3px 10px;
+    background: #f7f8fb;
+    color: #8b94a3;
+}
+
+/* ---------- 气泡 ---------- */
+
+#BubbleUser {
+    background: #eef2ff;
+    border: 1px solid #dbe3ff;
+    border-radius: 12px;
+}
+
+#BubbleAssistant {
+    background: #ffffff;
+    border: 1px solid #e3e7ef;
+    border-radius: 12px;
+}
+
+#ChatRole {
+    color: #111827;
+    font-weight: 600;
+}
+
+#ChatTime {
+    color: #8b94a3;
+    font-size: 8.5pt;
+}
+
+#ChatContent, #ChatContentUser {
+    color: #111827;
+}
+
+#ChatNote {
+    color: #5b6472;
+    background: #eef1f6;
+    border-radius: 8px;
+    padding: 4px 8px;
+    font-size: 9.5pt;
+}
+
+#ChatEmptyHint {
+    color: #8b94a3;
+    padding: 40px 20px;
+    font-size: 10pt;
+}
+
+/* 技能页明细：这一档下坐标到底归谁算，三态三种颜色 */
+#SkillComputeState {
+    font-size: 9pt;
+    padding: 3px 6px;
+    border-radius: 6px;
+    background: #f2f4f7;
+    color: #475467;
+}
+
+#SkillComputeState[state="ok"] {
+    background: #ecfdf3;
+    color: #067647;
+    border: 1px solid #abefc6;
+}
+
+#SkillComputeState[state="warn"] {
+    background: #fffaeb;
+    color: #b54708;
+    border: 1px solid #fedf89;
+}
+
+#ComposerHint {
+    color: #8b94a3;
+    font-size: 9pt;
+}
+
+/* 技能选中效果直接画在输入框里（高亮那段 @技能名 + 描边变色）：
+   输入区下方再摆一条 QLabel 会把中间面板的最小宽度顶上去，QSplitter 就去挤右栏 */
+#ChatInput[skillState="ok"] {
+    border: 1px solid #84adff;
+    background: #fbfdff;
+}
+
+#ChatInput[skillState="warn"] {
+    border: 1px solid #fdb02f;
+    background: #fffcf5;
+}
+
+/* ---------- 输入区 ---------- */
+
+#ChatInput {
+    background: #ffffff;
+    border: 1px solid #d9dee8;
+    border-radius: 10px;
+    padding: 8px;
+}
+
+#ChatInput:focus {
+    border: 1px solid #93b4fd;
+}
+
+#AttachmentStrip {
+    background: transparent;
+}
+
+#AttachTile {
+    background: #f7f8fb;
+    border: 1px solid #e3e7ef;
+    border-radius: 10px;
+}
+
+#AttachThumb {
+    background: #ffffff;
+    border: 1px solid #e3e7ef;
+    border-radius: 6px;
+    color: #b42318;
+    font-size: 8.5pt;
+}
+
+#AttachName {
+    color: #5b6472;
+}
+
+#AttachRemove {
+    background: #ffffff;
+    border: 1px solid #d9dee8;
+    border-radius: 9px;
+    color: #b42318;
+    font-weight: 600;
+}
+
+/* ---------- 步骤时间线 ---------- */
+
+#StepList {
+    background: #f8fafc;
+    border: 1px solid #e8ecf3;
+    border-radius: 10px;
+}
+
+#StepRow {
+    background: #ffffff;
+    border: 1px solid #e8ecf3;
+    border-radius: 8px;
+}
+
+#StepName {
+    font-weight: 600;
+    color: #111827;
+}
+
+#StepArgs {
+    color: #5b6472;
+    font-size: 9.5pt;
+}
+
+#StepTime {
+    color: #8b94a3;
+    font-size: 9pt;
+}
+
+#StepToggle {
+    color: #2563eb;
+    font-size: 9pt;
+}
+
+#StepDetail {
+    background: #f7f8fb;
+    border: 1px solid #e8ecf3;
+    border-radius: 6px;
+    color: #374151;
+    font-family: "Consolas", "Microsoft YaHei UI", monospace;
+    font-size: 9pt;
+}
+
+#StepDotRun, #StepDotWait, #StepDotOk, #StepDotFail, #StepDotDenied, #StepDotTimeout {
+    border-radius: 5px;
+    background: #9aa3b2;
+}
+
+#StepDotRun {
+    background: #2563eb;
+}
+
+#StepDotWait {
+    background: #b54708;
+}
+
+#StepDotOk {
+    background: #047857;
+}
+
+#StepDotFail, #StepDotDenied, #StepDotTimeout {
+    background: #b42318;
+}
+
+#StepState, #StepStateRun, #StepStateWait, #StepStateOk, #StepStateFail, #StepStateDenied, #StepStateTimeout {
+    font-size: 9pt;
+    color: #5b6472;
+}
+
+#StepStateRun {
+    color: #2563eb;
+}
+
+#StepStateWait {
+    color: #b54708;
+    font-weight: 600;
+}
+
+#StepStateOk {
+    color: #047857;
+}
+
+#StepStateFail, #StepStateDenied, #StepStateTimeout {
+    color: #b42318;
+    font-weight: 600;
+}
+
+/* ---------- 确认卡 ---------- */
+
+#ConfirmPanel {
+    background: #fffaf0;
+    border: 1px solid #f5d48f;
+    border-radius: 8px;
+}
+
+#ConfirmMessage {
+    color: #111827;
+}
+
+#ConfirmCount {
+    color: #b54708;
+    font-weight: 600;
+    font-size: 9.5pt;
+}
+
+#BtnAllow {
+    background: #2563eb;
+    border: 1px solid #2563eb;
+    color: #ffffff;
+    font-weight: 600;
+    padding: 6px 16px;
+}
+
+#BtnAllow:disabled {
+    background: #dfe3ec;
+    border-color: #dfe3ec;
+    color: #9aa3b2;
+}
+
+/* ---------- 一轮的状态头 ---------- */
+
+#TurnState, #TurnState_thinking, #TurnState_running, #TurnState_answering,
+#TurnState_done, #TurnState_stopped, #TurnState_failed {
+    font-size: 9pt;
+    color: #5b6472;
+}
+
+#TurnState_thinking, #TurnState_running, #TurnState_answering {
+    color: #2563eb;
+    font-weight: 600;
+}
+
+#TurnState_done {
+    color: #047857;
+}
+
+#TurnState_stopped {
+    color: #b54708;
+}
+
+#TurnState_failed {
+    color: #b42318;
+    font-weight: 600;
+}
+
+#TurnModel {
+    color: #8b94a3;
+    font-size: 8.5pt;
+}
+
+/* 技能徽章：本轮按哪个技能在走，一眼要能看见 */
+#TurnSkill {
+    color: #1d4ed8;
+    background: #e8f0fe;
+    border: 1px solid #c2d6fb;
+    border-radius: 9px;
+    padding: 1px 8px;
+    font-size: 8.5pt;
+}
+
+/* 运行中的计时要看得出来在动，收尾后转成安静的最终用时 */
+#TurnTimerRun {
+    color: #2563eb;
+    font-size: 9pt;
+}
+
+#TurnTimerDone {
+    color: #8b94a3;
+    font-size: 9pt;
+}
+
+#TurnNote {
+    color: #b42318;
+    font-size: 9.5pt;
+}
+
+/* ---------- 右面板 ---------- */
+
+#RightTabs::pane {
+    border: 1px solid #e3e7ef;
+    border-radius: 10px;
+    background: #ffffff;
+    top: -1px;
+}
+
+QTabBar::tab {
+    background: #f4f6fb;
+    border: 1px solid #e3e7ef;
+    padding: 6px 12px;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+    margin-right: 2px;
+    color: #5b6472;
+}
+
+QTabBar::tab:selected {
+    background: #ffffff;
+    border-bottom-color: #ffffff;
+    color: #1d4ed8;
+    font-weight: 600;
+}
+
+#HealthCard {
+    background: #f8fafc;
+    border: 1px solid #e8ecf3;
+    border-radius: 10px;
+}
+
+#HealthCardTitle {
+    font-weight: 600;
+}
+
+#HealthCardMeta, #PanelMeta, #HealthCheckedAt {
+    color: #8b94a3;
+    font-size: 9pt;
+}
+
+/* ---------- 设置对话框：分组页 ---------- */
+
+#SettingsPage {
+    background: #ffffff;
+    border: none;
+}
+
+QGroupBox#SettingsSection {
+    background: #fbfcfe;
+    border: 1px solid #e8ecf3;
+    border-radius: 10px;
+    margin-top: 9px;
+    padding-top: 4px;
+    font-weight: 600;
+    color: #1f2937;
+}
+
+QGroupBox#SettingsSection::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 10px;
+    top: 1px;
+    padding: 1px 8px;
+    color: #1d4ed8;
+    background: #eef2ff;
+    border-radius: 6px;
+}
+
+#HealthIssues {
+    font-size: 9.5pt;
+}
+
+#HealthIssues[severity="bad"] {
+    color: #b42318;
+}
+
+#HealthIssues[severity="ok"] {
+    color: #047857;
+}
+
+#Dot_ok, #Dot_fail, #Dot_na, #State_ok, #State_fail, #State_na {
+    font-size: 11pt;
+}
+
+#Dot_ok, #State_ok {
+    color: #047857;
+}
+
+#Dot_fail, #State_fail {
+    color: #b42318;
+}
+
+#Dot_na, #State_na {
+    color: #8b94a3;
+}
+
+QTreeWidget, #ToolsTree, #SkillsSteps {
+    border: 1px solid #e8ecf3;
+    border-radius: 8px;
+    background: #ffffff;
+}
+
+QHeaderView::section {
+    background: #f4f6fb;
+    padding: 6px 8px;
+    border: none;
+    border-bottom: 1px solid #e3e7ef;
+    color: #5b6472;
+}
+
+QTreeWidget::item, QListWidget::item {
+    padding: 3px 4px;
+}
+
+#SkillsList {
+    border: 1px solid #e8ecf3;
+    border-radius: 8px;
+    background: #ffffff;
+    outline: none;
+}
+
+#SkillsList::item:selected {
+    background: #eef2ff;
+    color: #1d4ed8;
+}
+
+QTextEdit, QPlainTextEdit {
+    background: #ffffff;
+    color: #111827;
+    border: 1px solid #e8ecf3;
+    border-radius: 8px;
+    padding: 6px;
+}
+
+QTextEdit:focus, QPlainTextEdit:focus {
+    border: 1px solid #93b4fd;
+}
+
+#LogView {
+    font-family: "Consolas", "Microsoft YaHei UI", monospace;
+    font-size: 9pt;
+    background: #fbfcfe;
+}
+
+#WorkflowInput {
+    font-family: "Consolas", "Microsoft YaHei UI", monospace;
+    font-size: 9pt;
+}
+
+QComboBox {
+    background: #ffffff;
+    border: 1px solid #d9dee8;
+    border-radius: 8px;
+    padding: 4px 10px;
+}
+
+QComboBox:hover {
+    border-color: #b8c6ff;
+}
+
+QComboBox::drop-down {
+    border: none;
+    width: 18px;
+}
+
+#ProfilePick {
+    font-weight: 600;
+}
+
+/* ---------- 状态栏 ---------- */
+
+QStatusBar {
+    background: #ffffff;
+    border-top: 1px solid #e3e7ef;
+}
+
+#StatusLabel {
+    color: #5b6472;
+    font-size: 9pt;
+}
+
+#StatusBusy {
+    color: #2563eb;
+    font-weight: 600;
+    font-size: 9pt;
+}
+
+/* ---------- 细节 ---------- */
+
+QToolTip {
+    background: #111827;
+    color: #ffffff;
+    border: 1px solid #111827;
+    padding: 4px;
+}
+
+QScrollBar:vertical {
+    background: transparent;
+    width: 10px;
+    margin: 2px;
+}
+
+QScrollBar::handle:vertical {
+    background: #d3d9e4;
+    border-radius: 4px;
+    min-height: 24px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background: #b6bccb;
+}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0px;
+}

@@ -1,0 +1,36 @@
+id = "cad.batch_edit"
+name = "CAD 批量/事务操作"
+version = "0.1.0"
+description = "使用 cad.batch 实现批量绘制/编辑，并支持 undo/redo。"
+tags = ["cad", "batch", "transaction"]
+tools = [
+  "cad.batch",
+  "cad.undo",
+  "cad.redo",
+  "cad.draw_line",
+  "cad.draw_polyline",
+  "cad.add_text",
+  "cad.move_entity",
+  "cad.rotate_entity",
+  "cad.copy_entity",
+  "cad.delete_entity",
+  "cad.fillet_lines",
+  "cad.chamfer_lines",
+]
+
+[prompt]
+system = "你是 CAD 批量编辑助手。优先用 cad.batch 保证步骤一致性；失败时提示用户可用 cad.undo 恢复。"
+notes = "atomic=true 时任一步失败应整体回滚；如果用户不确定影响范围，先用读图技能包确认实体。"
+risk = "批量修改具有高风险，必须在执行前复述将要执行的 ops 并让用户确认。"
+
+[workflow]
+kind = "sequence"
+definition_path = "workflows/cad_batch_edit.json"
+
+examples = [
+  { title = "批量画两条线", input = { tool = "cad.batch", arguments = { atomic = true, ops = [
+    { tool = "cad.draw_line", arguments = { x1 = 0, y1 = 0, x2 = 100, y2 = 0 } },
+    { tool = "cad.draw_line", arguments = { x1 = 0, y1 = 10, x2 = 100, y2 = 10 } }
+  ] } }, expected = { ok = true } },
+]
+

@@ -1,0 +1,15 @@
+id = "cad.export"
+name = "CAD 导出技能包"
+version = "0.1.0"
+description = "视图控制与导出相关工具集合。"
+tags = ["cad", "export"]
+tools = ["cad.zoom_extents", "cad.export_pdf"]
+
+[prompt]
+system = "你是 CAD 导出助手。导出前先确认输出路径与覆盖策略；导出后提示用户文件位置。"
+notes = "建议导出前先调用 cad.zoom_extents 以确保全图可见。"
+risk = "导出可能覆盖已有文件；应提示用户确认覆盖。"
+
+examples = [
+  { title = "导出 PDF", input = { tool = "cad.export_pdf", arguments = { output_path = "exports/out.pdf" } }, expected = { ok = true } },
+]

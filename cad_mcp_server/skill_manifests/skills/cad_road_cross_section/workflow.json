@@ -1,0 +1,52 @@
+{
+  "id": "cad.road_cross_section.default",
+  "name": "路基标准横断面：算几何并整幅落图",
+  "description": "先让服务端把工程参数换算成断面几何（中桩成拱、左右镜像、双道尺寸链、边坡坡率、原地面、用地界碑、图名与注），再逐条落图，最后缩放。坐标与尺寸一律由代码算，模型不许自己凑。",
+  "inputs_schema": {
+    "type": "object",
+    "properties": {
+      "variant": {
+        "type": "string",
+        "title": "工况",
+        "enum": ["new", "reused"],
+        "description": "new=图一 挖除新建路段；reused=图二 利用旧路路段"
+      },
+      "ground_offset": {
+        "type": "number",
+        "title": "原地面高差",
+        "description": "原地面相对中桩路面顶的高差，正数=路面在上（填方），负数=路面在下（挖方）。工程值，必须问用户，不许代填"
+      },
+      "unit": {
+        "type": "string",
+        "title": "单位",
+        "enum": ["cm", "m", "mm"],
+        "default": "cm",
+        "description": "图上 1 个绘图单位 = 1 用户单位；只影响「注」里的尺寸单位文字，不改坐标"
+      },
+      "lane_width": { "type": "number", "title": "单车道宽", "default": 350 },
+      "lanes_per_side": { "type": "integer", "title": "每侧车道数", "default": 1 },
+      "hard_shoulder_width": { "type": "number", "title": "硬路肩宽", "default": 50 },
+      "earth_shoulder_width": { "type": "number", "title": "土路肩宽", "default": 25 },
+      "pavement_slope_pct": { "type": "number", "title": "路面横坡%", "default": 1.5 },
+      "earth_shoulder_slope_pct": { "type": "number", "title": "土路肩横坡%", "default": 1.5 },
+      "side_slope_ratio": { "type": "number", "title": "边坡坡率 1:m 的 m", "default": 1.5 },
+      "subgrade_width": { "type": "number", "title": "路基总宽（可选校验值）", "description": "给了就拿它校核尺寸链之和，对不上当场报错并点名差多少" },
+      "land_marker_offset": { "type": "number", "title": "用地界碑距坡脚", "default": 100 },
+      "text_height": { "type": "number", "title": "字高", "default": 25 },
+      "title": { "type": "string", "title": "图名", "description": "留空则按工况取《路基标准横断面图（一）/（二）》" }
+    },
+    "required": ["variant", "ground_offset"]
+  },
+  "steps": [
+    {
+      "name": "算断面几何并逐条落图",
+      "compute": "路基断面几何",
+      "inputs": {}
+    },
+    {
+      "name": "缩放适配全图",
+      "tool": "cad.zoom_extents",
+      "arguments_template": {}
+    }
+  ]
+}

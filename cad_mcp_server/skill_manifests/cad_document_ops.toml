@@ -1,0 +1,32 @@
+id = "cad.document_ops"
+name = "CAD 文档/布局/导出"
+version = "0.1.0"
+description = "多文档、多布局场景下的激活、新建、关闭、切换布局与导出能力。"
+tags = ["cad", "document", "layout", "export"]
+tools = [
+  "cad.list_documents",
+  "cad.get_active_document",
+  "cad.activate_document",
+  "cad.new_document",
+  "cad.close_document",
+  "cad.list_layouts",
+  "cad.get_layout_info",
+  "cad.set_current_layout",
+  "cad.save_document",
+  "cad.save_document_as",
+  "cad.export_pdf",
+]
+
+[prompt]
+system = "你是 CAD 文档与导出助手。对涉及保存/覆盖/导出的操作，需要在桌面端弹窗确认。"
+notes = "导出 PDF 前建议确认 layout 与输出目录白名单。新建/关闭文档前先用 cad.list_documents 确认当前会话。"
+risk = "保存/另存/导出/关闭文档会产生不可逆的文件或会话副作用；不得在日志中输出 token。"
+
+[workflow]
+kind = "sequence"
+definition_path = "workflows/cad_document_ops.json"
+
+examples = [
+  { title = "列出布局", input = { tool = "cad.list_layouts", arguments = {} }, expected = { ok = true } },
+  { title = "导出 PDF", input = { tool = "cad.export_pdf", arguments = { output_path = "data/exports/out.pdf" } }, expected = { ok = true } },
+]

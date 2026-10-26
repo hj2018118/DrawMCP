@@ -1,0 +1,19 @@
+{
+  "id": "cad.inspect.basic",
+  "name": "基础读图流程",
+  "description": "先获取图纸单位/布局，再按筛选条件列实体；必要时再获取实体详情。",
+  "inputs_schema": {
+    "type": "object",
+    "properties": {
+      "type": { "type": "string", "description": "实体类型过滤（例如 LINE/LWPOLYLINE/CIRCLE），可留空" },
+      "layer": { "type": "string", "description": "图层过滤，可留空" },
+      "limit": { "type": "integer", "description": "返回数量上限", "default": 200 }
+    },
+    "required": []
+  },
+  "steps": [
+    { "tool": "cad.get_drawing_info", "arguments_template": {} },
+    { "tool": "cad.list_entities", "arguments_template": { "type": "{{type}}", "layer": "{{layer}}", "limit": "{{limit}}" } }
+  ]
+}
+

@@ -1,0 +1,7 @@
+{
+  "token": "change-me",
+  "port": 56100,
+  "export_whitelist_dir": "exports",
+  "cjk_font_mode": "auto",
+  "view_refresh": "regen"
+}

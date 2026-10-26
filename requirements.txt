@@ -1,0 +1,12 @@
+fastapi>=0.110
+uvicorn>=0.23
+httpx>=0.25
+pydantic>=2
+# SKILL.md 的 YAML frontmatter 由 cad_mcp_server/skills/store.py 直接 import yaml 解析；
+# 今天它只作为 langchain-core 的传递依赖存在，代码既然直接用它，就自己声明，别靠别人带进来
+PyYAML>=5.3,<7
+# GUI 依赖；6.11.2 是本机跑通自检的版本，如需换版本请先跑 scripts/selftest_tools.py
+PySide6>=6.6,<7
+# 代码使用 langchain 1.x 的 bind_tools/messages API，下限写 0.2 会让新环境装上跑不通的版本
+langchain-core>=1.0,<2
+langchain-openai>=1.0,<2

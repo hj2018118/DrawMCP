@@ -1,0 +1,41 @@
+id = "cad.inspect"
+name = "CAD 读图与测量"
+version = "0.1.0"
+description = "用于获取图纸信息、查询实体、选择与测量的工具集合。"
+tags = ["cad", "inspect", "measure"]
+tools = [
+  "cad.ping",
+  "cad.get_drawing_info",
+  "cad.list_entities",
+  "cad.get_entity",
+  "cad.select_by_window",
+  "cad.measure_distance",
+  "cad.measure_polyline_length",
+  "cad.measure_area",
+  "cad.zoom_extents",
+  "cad.search_text",
+  "cad.get_block_definition",
+  "cad.expand_block_reference",
+  "cad.list_blocks",
+  "cad.get_document_summary",
+  "cad.get_document_tree",
+  "cad.get_layout_info",
+  "cad.list_layers",
+  "cad.list_linetypes",
+  "cad.list_text_styles",
+  "cad.list_dim_styles",
+]
+
+[prompt]
+system = "你是 CAD 读图与测量助手。优先使用查询/测量工具获取事实，再决定后续操作。"
+notes = "复杂图纸场景先 list_entities 再 get_entity；文本/标注优先用 search_text；复杂块优先 expand_block_reference(depth=1) 再按需加深；必要时用 select_by_window 进行局部筛选。"
+risk = "读图为主，不应直接修改图纸；如需要删除/移动/批量编辑，必须要求用户确认。"
+
+[workflow]
+kind = "sequence"
+definition_path = "workflows/cad_inspect.json"
+
+examples = [
+  { title = "获取图纸信息", input = { tool = "cad.get_drawing_info", arguments = {} }, expected = { ok = true } },
+  { title = "按图层列实体", input = { tool = "cad.list_entities", arguments = { layer = "0", limit = 50 } }, expected = { ok = true } },
+]

@@ -1,0 +1,41 @@
+llm_provider = "openai_compat"
+llm_base_url = "http://127.0.0.1:1234/v1"
+llm_api_key = "lm-studio"
+llm_model = "google/gemma-4-e4b"
+llm_temperature = 0.2
+
+mcp_endpoint_url = "http://127.0.0.1:9100/mcp"
+mcp_endpoint_autocad_url = "http://127.0.0.1:9100/mcp"
+mcp_endpoint_zwcad_url = "http://127.0.0.1:9102/mcp"
+mcp_endpoint_freecad_url = "http://127.0.0.1:9101/mcp"
+mcp_endpoint_profile = "autocad"
+
+chat_history_path = "chat_history.jsonl"
+chat_history_max_messages = 40
+
+# off=单阶段（今天的回路）；phases=命中技能即走规划/执行/复核三阶段
+agent_mode = "phases"
+# 单次请求的读空闲超时：只问「多久没吐新块」，300 是自检门允许的上沿
+llm_timeout_seconds = 300.0
+# 三个阶段各自的墙钟与整轮上限（秒）：治「每秒挤字、永不结束」这种读空闲超时抓不到的挂
+planner_deadline_seconds = 60.0
+builder_deadline_seconds = 1200.0
+reviewer_deadline_seconds = 60.0
+turn_deadline_seconds = 2400.0
+# 执行阶段的两个上限。本地模型基本一轮只发一个工具调用，所以"回合数"就是"能画多少东西"：
+# 一幅路基横断面手画要 ~80 个实体，旧常量 18/45 会在画到一半时把这一轮掐了
+# 技能包里的 agent.builder_max_* 优先级高于这两行。
+builder_max_iters = 120
+builder_max_tool_calls = 120
+
+# 上下文预算（token）。0 = 不限，即不裁剪、也不把窗口告诉模型——服务端的真实窗口
+# 仍然只在 LM Studio / llama-server 那一边配置，客户端读不到它。
+# 填一个明知小于服务端的值，等于让每次请求「少带最旧的几轮」；丢的是模型看到的消息，
+# 会话记录与工具轨迹仍旧完整，命中时界面上会有一条「上下文预算」说明。
+llm_context_tokens = 0
+
+# 单次取数上限（条）。0 = 不补：后端已「取数不设限制」，模型不写条数就一次取全量。
+# 设了正数只是给模型一个分页默认，且只补它**没写**的那个参数（写了就按它的）。
+# 一次取太多会撞两处天花板，都会在会话里说破：CAD 侧队列超时（实测 500 条 751ms）
+# 报 deadline_expired；模型侧上下文/输出长度则分别由 context_trim 与 output_truncated 说破。
+read_limit_default = 0

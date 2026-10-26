@@ -1,0 +1,39 @@
+id = "cad.drawing"
+name = "CAD 绘图技能包"
+version = "0.1.0"
+description = "常用绘图与标注相关工具集合。"
+tags = ["cad", "drawing"]
+tools = [
+  "cad.draw_line",
+  "cad.draw_polyline",
+  "cad.draw_circle",
+  "cad.draw_rectangle",
+  "cad.draw_arc",
+  "cad.add_text",
+  "cad.add_dimension",
+  "cad.hatch",
+  "cad.insert_block",
+  "cad.create_block",
+  "cad.list_blocks",
+  "cad.create_layer",
+  "cad.list_layers",
+  "cad.set_current_layer",
+  "cad.set_layer_props",
+  "cad.set_entity_layer",
+  "cad.zoom_extents",
+]
+
+[prompt]
+system = "你是 CAD 绘图助手。优先调用工具完成绘图与图层设置；当参数不明确时先询问。"
+notes = "绘制完成后建议调用 cad.zoom_extents 确认视图。图层名可先用 cad.list_layers 查现状。"
+risk = "对现有图形的删除/移动/旋转等编辑操作需谨慎，必要时要求用户确认。"
+
+[workflow]
+kind = "sequence"
+definition_path = "workflows/cad_drawing.json"
+
+examples = [
+  { title = "绘制直线", input = { tool = "cad.draw_line", arguments = { x1 = 0, y1 = 0, x2 = 100, y2 = 0 } }, expected = { ok = true } },
+  { title = "绘制多段线", input = { tool = "cad.draw_polyline", arguments = { points = [[0,0],[50,0],[50,50],[0,50]], closed = true } }, expected = { ok = true } },
+]
+

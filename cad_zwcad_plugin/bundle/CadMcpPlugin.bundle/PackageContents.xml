@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ApplicationPackage SchemaVersion="1.0" AutodeskProduct="ZWCAD" Name="CadMcpZwCadPlugin" Description="CAD MCP Plugin for ZWCAD" AppVersion="1.0.0" ProductCode="{843013EF-B3C9-4630-AC89-B0D7A3A1E36A}">
+  <CompanyDetails Name="CAD_MCP" />
+  <Components>
+    <RuntimeRequirements OS="Win64" Platform="ZWCAD" SeriesMin="R19.0" SeriesMax="R19.0" />
+    <ComponentEntry AppName="CadMcpZwCadPlugin" ModuleName="./Contents/CadMcpZwCadPlugin.dll" LoadOnAutoCADStartup="True" LoadOnCommandInvocation="False">
+      <Commands />
+    </ComponentEntry>
+  </Components>
+</ApplicationPackage>

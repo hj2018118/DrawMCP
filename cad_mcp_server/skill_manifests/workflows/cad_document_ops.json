@@ -1,0 +1,20 @@
+{
+  "id": "cad.document_ops.export_pdf",
+  "name": "切换布局并导出 PDF",
+  "description": "可选切换到指定布局，然后导出 PDF。",
+  "inputs_schema": {
+    "type": "object",
+    "properties": {
+      "layout": { "type": "string", "description": "布局名称，可留空表示使用当前布局" },
+      "output_path": { "type": "string", "description": "输出 PDF 路径（需在插件白名单内）" }
+    },
+    "required": ["output_path"]
+  },
+  "steps": [
+    { "tool": "cad.get_active_document", "arguments_template": {} },
+    { "tool": "cad.list_layouts", "arguments_template": {} },
+    { "tool": "cad.set_current_layout", "arguments_template": { "name": "{{layout}}" }, "on_error": "continue" },
+    { "tool": "cad.export_pdf", "arguments_template": { "output_path": "{{output_path}}", "layout": "{{layout}}" } }
+  ]
+}
+

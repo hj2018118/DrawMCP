@@ -1,0 +1,17 @@
+{
+  "id": "cad.house_floor_plan.default",
+  "name": "建墙体图层并切过去，最后缩放",
+  "description": "示例：创建墙体图层、设为当前图层、缩放到全图。外墙与内墙坐标、房间名称仍由对话里的模型按用户给的数据填写。",
+  "inputs_schema": {
+    "type": "object",
+    "properties": {
+      "layer_name": { "type": "string", "description": "要创建并激活的图层名" }
+    },
+    "required": ["layer_name"]
+  },
+  "steps": [
+    { "tool": "cad.create_layer", "arguments_template": { "name": "{{layer_name}}" }, "on_error": "continue" },
+    { "tool": "cad.set_current_layer", "arguments_template": { "name": "{{layer_name}}" } },
+    { "tool": "cad.zoom_extents", "arguments_template": {} }
+  ]
+}

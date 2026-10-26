@@ -1,0 +1,26 @@
+{
+  "id": "cad.drawing.default",
+  "name": "建层并切到该层",
+  "description": "示例：创建一个图层，把它设为当前图层，然后缩放到全图。具体画什么仍由对话里的模型按用户意图选择绘图工具。",
+  "inputs_schema": {
+    "type": "object",
+    "properties": {
+      "layer_name": { "type": "string", "description": "要创建并激活的图层名" }
+    },
+    "required": ["layer_name"]
+  },
+  "steps": [
+    {
+      "tool": "cad.create_layer",
+      "arguments_template": { "name": "{{layer_name}}" }
+    },
+    {
+      "tool": "cad.set_current_layer",
+      "arguments_template": { "name": "{{layer_name}}" }
+    },
+    {
+      "tool": "cad.zoom_extents",
+      "arguments_template": {}
+    }
+  ]
+}
