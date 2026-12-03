@@ -1,6 +1,5 @@
 using System;
 using System.Net;
-using System.Threading.Tasks;
 
 namespace CadMcpPlugin
 {
@@ -9,12 +8,12 @@ namespace CadMcpPlugin
 /// </summary>
 public sealed partial class HttpServer
 {
-    private async Task<bool> TryHandleBlocksInspect(HttpListenerContext ctx, string method, string path)
+    private bool TryHandleBlocksInspect(HttpListenerContext ctx, string method, string path)
     {
         if (method == "GET" && string.Equals(path, "/blocks/definition", StringComparison.OrdinalIgnoreCase))
         {
-            var data = await WorkQueue.Enqueue(() => CadOps.GetBlockDefinition(ctx.Request.QueryString)).ConfigureAwait(false);
-            await WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false)).ConfigureAwait(false);
+            var data = WorkQueue.Enqueue(() => CadOps.GetBlockDefinition(ctx.Request.QueryString));
+            WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false));
             return true;
         }
 
@@ -27,8 +26,8 @@ public sealed partial class HttpServer
             var maxEntities = body.ContainsKey("max_entities") ? Convert.ToInt32(body["max_entities"]) : int.MaxValue;
             var includeLocal = !body.ContainsKey("include_local") || body["include_local"] == null ? true : Convert.ToBoolean(body["include_local"]);
             var includeWcs = !body.ContainsKey("include_wcs") || body["include_wcs"] == null ? true : Convert.ToBoolean(body["include_wcs"]);
-            var data = await WorkQueue.Enqueue(() => CadOps.ExpandBlockReference(entityId, depth, includeGeometry, maxEntities, includeLocal, includeWcs)).ConfigureAwait(false);
-            await WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false)).ConfigureAwait(false);
+            var data = WorkQueue.Enqueue(() => CadOps.ExpandBlockReference(entityId, depth, includeGeometry, maxEntities, includeLocal, includeWcs));
+            WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false));
             return true;
         }
 

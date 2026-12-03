@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Net;
-using System.Threading.Tasks;
 
 namespace CadMcpPlugin
 {
@@ -10,12 +9,12 @@ namespace CadMcpPlugin
 /// </summary>
 public sealed partial class HttpServer
 {
-    private async Task<bool> TryHandleBlocks(HttpListenerContext ctx, string method, string path)
+    private bool TryHandleBlocks(HttpListenerContext ctx, string method, string path)
     {
         if (method == "GET" && string.Equals(path, "/blocks", StringComparison.OrdinalIgnoreCase))
         {
-            var data = await WorkQueue.Enqueue(() => CadOps.ListBlocks()).ConfigureAwait(false);
-            await WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false)).ConfigureAwait(false);
+            var data = WorkQueue.Enqueue(() => CadOps.ListBlocks());
+            WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false));
             return true;
         }
 
@@ -28,8 +27,8 @@ public sealed partial class HttpServer
             var scale = body.ContainsKey("scale") ? Convert.ToDouble(body["scale"]) : 1.0;
             var rotationDeg = body.ContainsKey("rotation_deg") ? Convert.ToDouble(body["rotation_deg"]) : 0.0;
             var layer = body.ContainsKey("layer") ? Convert.ToString(body["layer"]) : null;
-            var data = await WorkQueue.Enqueue(() => CadOps.InsertBlock(blockName, x, y, scale, rotationDeg, layer)).ConfigureAwait(false);
-            await WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false)).ConfigureAwait(false);
+            var data = WorkQueue.Enqueue(() => CadOps.InsertBlock(blockName, x, y, scale, rotationDeg, layer));
+            WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false));
             return true;
         }
 
@@ -53,8 +52,8 @@ public sealed partial class HttpServer
                     }
                 }
             }
-            var data = await WorkQueue.Enqueue(() => CadOps.CreateBlock(blockName, baseX, baseY, ids, eraseSource)).ConfigureAwait(false);
-            await WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false)).ConfigureAwait(false);
+            var data = WorkQueue.Enqueue(() => CadOps.CreateBlock(blockName, baseX, baseY, ids, eraseSource));
+            WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false));
             return true;
         }
 

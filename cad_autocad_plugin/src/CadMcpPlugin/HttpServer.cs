@@ -1,9 +1,7 @@
 using System;
-using System.Collections.Generic;
 using System.Net;
 using System.Text;
 using System.Threading;
-using System.Threading.Tasks;
 using Autodesk.AutoCAD.Geometry;
 
 namespace CadMcpPlugin
@@ -15,8 +13,8 @@ public sealed partial class HttpServer
 {
     private readonly PluginConfig _cfg;
     private HttpListener _listener;
-    private CancellationTokenSource _cts;
-    private Task _loop;
+    private Thread _loop;
+    private volatile bool _stopping;
     private int _initCompleted;
 
     /// <summary>
@@ -37,11 +35,16 @@ public sealed partial class HttpServer
             return;
         }
 
-        _listener = new HttpListener();
-        _listener.Prefixes.Add(string.Format("http://127.0.0.1:{0}/", _cfg.Port));
-        _listener.Start();
-        _cts = new CancellationTokenSource();
-        _loop = Task.Run(() => AcceptLoop(_cts.Token));
+        var l = new HttpListener();
+        l.Prefixes.Add(string.Format("http://127.0.0.1:{0}/", _cfg.Port));
+        l.Start();
+        _listener = l;
+        _stopping = false;
+        // .NET 4.0 没有 GetContextAsync：接受循环跑在后台线程上，用阻塞的 GetContext()
+        _loop = new Thread(AcceptLoop);
+        _loop.IsBackground = true;
+        _loop.Name = "CadMcpHttp";
+        _loop.Start();
     }
 
     /// <summary>
@@ -49,33 +52,27 @@ public sealed partial class HttpServer
     /// </summary>
     public void Stop()
     {
+        _stopping = true;
+        var l = _listener;
         try
         {
-            if (_cts != null) _cts.Cancel();
+            if (l != null) l.Stop();
         }
         catch
         {
         }
         try
         {
-            if (_listener != null) _listener.Stop();
-        }
-        catch
-        {
-        }
-        try
-        {
-            if (_listener != null) _listener.Close();
+            if (l != null) l.Close();
         }
         catch
         {
         }
         _listener = null;
-        _cts = null;
         _loop = null;
     }
 
-    private async Task AcceptLoop(CancellationToken ct)
+    private void AcceptLoop()
     {
         // --- 状态管理开始 (AcceptLoop 开始) ---
         StatusManager.Instance.SetStatus("服务初始化", 10, string.Format("HTTP监听器启动，监听 http://127.0.0.1:{0}/ ，等待客户端首次请求...", _cfg.Port));
@@ -88,7 +85,7 @@ public sealed partial class HttpServer
 
         try
         {
-            while (!ct.IsCancellationRequested)
+            while (!_stopping)
             {
                 // --- 状态过程更新示例: 在每次循环迭代前通知用户仍在等待连接---
                 StatusManager.Instance.SetStatus(
@@ -97,7 +94,22 @@ public sealed partial class HttpServer
                     string.Format("监听中：等待客户端请求（http://127.0.0.1:{0}/）", _cfg.Port)
                 );
 
-                var ctx = await l.GetContextAsync().ConfigureAwait(false);
+                HttpListenerContext ctx;
+                try
+                {
+                    ctx = l.GetContext();
+                }
+                catch (Exception)
+                {
+                    // Stop()/Close() 会让阻塞中的 GetContext 抛异常，这是预期的退出信号
+                    break;
+                }
+
+                if (_stopping)
+                {
+                    break;
+                }
+
                 if (Interlocked.Exchange(ref _initCompleted, 1) == 0)
                 {
                     StatusManager.Instance.SetStatus(
@@ -106,12 +118,8 @@ public sealed partial class HttpServer
                         string.Format("已接收到客户端首次请求（来源 {0}），服务已就绪。", ctx.Request.RemoteEndPoint)
                     );
                 }
-                _ = Task.Run(() => Handle(ctx), ct);
+                Handle(ctx);
             }
-        }
-        catch (OperationCanceledException)
-        {
-             // 这是预期的退出信号，不视为错误状态。
         }
         finally
         {
@@ -120,7 +128,7 @@ public sealed partial class HttpServer
         }
     }
 
-    private async Task Handle(HttpListenerContext ctx)
+    private void Handle(HttpListenerContext ctx)
     {
         var remote = ctx.Request.RemoteEndPoint != null ? ctx.Request.RemoteEndPoint.ToString() : "unknown";
         var path = ctx.Request.Url != null ? ctx.Request.Url.AbsolutePath : "/";
@@ -137,33 +145,33 @@ public sealed partial class HttpServer
             if (!Authorize(ctx.Request))
             {
                 responded = true;
-                await WriteJson(ctx, 401, JsonUtil.Obj("ok", false, "error", "unauthorized")).ConfigureAwait(false);
+                WriteJson(ctx, 401, JsonUtil.Obj("ok", false, "error", "unauthorized"));
                 finalMsg = "未授权：缺少有效的 Bearer Token。";
                 return;
             }
 
-            matched = await TryHandleDiagnostics(ctx, method, path).ConfigureAwait(false);
-            if (!matched) matched = await TryHandleDocuments(ctx, method, path).ConfigureAwait(false);
-            if (!matched) matched = await TryHandleQuery(ctx, method, path).ConfigureAwait(false);
-            if (!matched) matched = await TryHandleTextSearch(ctx, method, path).ConfigureAwait(false);
-            if (!matched) matched = await TryHandleMeasure(ctx, method, path).ConfigureAwait(false);
-            if (!matched) matched = await TryHandleBatch(ctx, method, path).ConfigureAwait(false);
-            if (!matched) matched = await TryHandleResources(ctx, method, path).ConfigureAwait(false);
-            if (!matched) matched = await TryHandleDocumentData(ctx, method, path).ConfigureAwait(false);
-            if (!matched) matched = await TryHandleGeometry(ctx, method, path).ConfigureAwait(false);
-            if (!matched) matched = await TryHandleLayers(ctx, method, path).ConfigureAwait(false);
-            if (!matched) matched = await TryHandleEntities(ctx, method, path).ConfigureAwait(false);
-            if (!matched) matched = await TryHandleBlocksInspect(ctx, method, path).ConfigureAwait(false);
-            if (!matched) matched = await TryHandleBlocks(ctx, method, path).ConfigureAwait(false);
-            if (!matched) matched = await TryHandleEdit(ctx, method, path).ConfigureAwait(false);
-            if (!matched) matched = await TryHandleViewExport(ctx, method, path).ConfigureAwait(false);
+            matched = TryHandleDiagnostics(ctx, method, path);
+            if (!matched) matched = TryHandleDocuments(ctx, method, path);
+            if (!matched) matched = TryHandleQuery(ctx, method, path);
+            if (!matched) matched = TryHandleTextSearch(ctx, method, path);
+            if (!matched) matched = TryHandleMeasure(ctx, method, path);
+            if (!matched) matched = TryHandleBatch(ctx, method, path);
+            if (!matched) matched = TryHandleResources(ctx, method, path);
+            if (!matched) matched = TryHandleDocumentData(ctx, method, path);
+            if (!matched) matched = TryHandleGeometry(ctx, method, path);
+            if (!matched) matched = TryHandleLayers(ctx, method, path);
+            if (!matched) matched = TryHandleEntities(ctx, method, path);
+            if (!matched) matched = TryHandleBlocksInspect(ctx, method, path);
+            if (!matched) matched = TryHandleBlocks(ctx, method, path);
+            if (!matched) matched = TryHandleEdit(ctx, method, path);
+            if (!matched) matched = TryHandleViewExport(ctx, method, path);
             if (matched)
             {
                 finalMsg = string.Format("完成：{0} {1}。", method, path);
                 return;
             }
             responded = true;
-            await WriteJson(ctx, 404, JsonUtil.Obj("ok", false, "error", "not found")).ConfigureAwait(false);
+            WriteJson(ctx, 404, JsonUtil.Obj("ok", false, "error", "not found"));
             finalMsg = string.Format("未匹配路由：{0} {1}。", method, path);
         }
         catch (System.Exception ex)
@@ -176,7 +184,7 @@ public sealed partial class HttpServer
                 try
                 {
                     responded = true;
-                    await WriteJson(ctx, 500, JsonUtil.Obj("ok", false, "error", ex.GetType().Name, "message", ex.Message)).ConfigureAwait(false);
+                    WriteJson(ctx, 500, JsonUtil.Obj("ok", false, "error", ex.GetType().Name, "message", ex.Message));
                 }
                 catch (System.Exception writeEx)
                 {
@@ -209,14 +217,14 @@ public sealed partial class HttpServer
         return string.Equals(token, _cfg.Token, StringComparison.Ordinal);
     }
 
-    private static async Task WriteJson(HttpListenerContext ctx, int statusCode, object obj)
+    private static void WriteJson(HttpListenerContext ctx, int statusCode, object obj)
     {
         var s = JsonUtil.Write(obj);
         var bytes = Encoding.UTF8.GetBytes(s);
         ctx.Response.StatusCode = statusCode;
         ctx.Response.ContentType = "application/json; charset=utf-8";
         ctx.Response.ContentLength64 = bytes.Length;
-        await ctx.Response.OutputStream.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
+        ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
         try
         {
             ctx.Response.OutputStream.Close();

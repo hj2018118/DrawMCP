@@ -169,7 +169,9 @@ public static partial class CadOps
     private static string GetPluginVersion()
     {
         var asm = typeof(CadOps).Assembly;
-        var info = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        // .NET 4.0 没有 Assembly.GetCustomAttribute<T>() 扩展方法，只能走老的 GetCustomAttributes
+        var attrs = asm.GetCustomAttributes(typeof(AssemblyInformationalVersionAttribute), false);
+        var info = attrs.Length > 0 ? ((AssemblyInformationalVersionAttribute)attrs[0]).InformationalVersion : null;
         if (!string.IsNullOrWhiteSpace(info))
         {
             return info;

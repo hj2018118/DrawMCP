@@ -39,3 +39,28 @@ llm_context_tokens = 0
 # 一次取太多会撞两处天花板，都会在会话里说破：CAD 侧队列超时（实测 500 条 751ms）
 # 报 deadline_expired；模型侧上下文/输出长度则分别由 context_trim 与 output_truncated 说破。
 read_limit_default = 0
+
+# thinking 档位：auto=不带参数（服务端默认）；on/off=显式开关（思考/不思考）。
+# 本机实测 thinking 是一轮耗时主因（执行单步 65–90s，off 后 0.6–13s）；
+# 网关只认 thinking.type。
+llm_thinking_mode = "auto"
+# 思考强度：各模型认的值不一样，不预设选项，人工填什么就发什么（如 low/high）；空=不发。
+# 可以用逗号/顿号填多个（如 low,high）：首个是默认生效值，其余作为对话右下「思考」下拉里的可选项。
+# 仅 mode 非 off 时参与发参；实测强度只降约三成，介于思考与不思考之间。
+llm_thinking_effort = ""
+# 当前配置的思考强度可选项列表（逗号分隔）。生效值 llm_thinking_effort 只是其中一个；
+# 在「设置 → 模型服务」的思考强度框里手填多个即可，对话右下的强度下拉跟着这份走。
+llm_thinking_effort_options = ""
+
+# 模型库：一行 JSON 数组，一条 = 一套完整模型参数
+# （name/base_url/api_key/model/temperature/thinking_mode/thinking_effort）。
+# 在「设置 → 已存模型」里维护，对话输入区右下角的下拉切换的就是它；
+# 切换即把该条参数复制进上面的 llm_* 标量——运行时只读标量，这里存的是可复用的预设。
+llm_models = '[]'
+# 当前激活的模型库条目的名字；空 = 顶层标量不是从库里选的（老配置就是这个状态）。
+llm_active_model = ""
+
+# 开发者模式：false = 客户界面（默认），工具页/日志页、原始端点与探测、开发计数、
+# 提示词里的排障规则一律不出现；true = 开发自检界面，以上全部照常显示。
+# 环境变量 CADMCP_DEVELOPER_MODE=1（或 true）可以在不改配置的情况下临时打开。
+developer_mode = false

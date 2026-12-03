@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net45</TargetFramework>
+    <!-- 托管 .NET 兼容性按 .NET Framework 世代判定：为支持 AutoCAD 2013/2014（.NET 4.0），
+         HTTP 层已改为同步实现，目标框架 net40。不同 .NET 世代（2015+ = 4.5）的宿主不加载本插件。 -->
+    <TargetFramework>net40</TargetFramework>
     <AssemblyName>CadMcpPlugin</AssemblyName>
     <RootNamespace>CadMcpPlugin</RootNamespace>
     <LangVersion>latest</LangVersion>
@@ -17,12 +19,15 @@
   <ItemGroup>
     <Reference Include="accoremgd">
       <HintPath>$(AutoCADInstallDir)\accoremgd.dll</HintPath>
+      <Private>False</Private>
     </Reference>
     <Reference Include="Acdbmgd">
       <HintPath>$(AutoCADInstallDir)\acdbmgd.dll</HintPath>
+      <Private>False</Private>
     </Reference>
     <Reference Include="Acmgd">
       <HintPath>$(AutoCADInstallDir)\acmgd.dll</HintPath>
+      <Private>False</Private>
     </Reference>
     <Reference Include="System.Drawing" />
     <Reference Include="System.Windows.Forms" />

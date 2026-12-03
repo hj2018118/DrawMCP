@@ -313,6 +313,12 @@ QToolButton {
     border: 1px solid #93b4fd;
 }
 
+/* 图片拖到输入框上方时的落点提示（放在 :focus 之后，同特异性下后写的规则赢） */
+#ChatInput[dragOver="1"] {
+    border: 1px dashed #2563eb;
+    background: #f7f9ff;
+}
+
 #AttachmentStrip {
     background: transparent;
 }
@@ -687,6 +693,14 @@ QComboBox::drop-down {
 
 #ProfilePick {
     font-weight: 600;
+}
+
+/* 输入区底部的模型 / 技能入口：原来是两个 QComboBox，换成按钮后仍要贴着输入框那排的小尺寸 */
+#BtnPickModel,
+#BtnPickSkillChoice {
+    padding: 4px 10px;
+    font-size: 9pt;
+    text-align: left;
 }
 
 /* ---------- 状态栏 ---------- */

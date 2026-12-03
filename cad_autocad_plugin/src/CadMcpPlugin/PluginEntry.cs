@@ -23,6 +23,10 @@ public sealed class PluginEntry : IExtensionApplication
             PluginDiag.Log("Initialize()");
             PluginDiag.TryWriteToCommandLine("[CAD MCP] Initialize()");
 
+            // 记住 CAD 主线程：WorkQueue 靠它判断"就地执行"还是"投递+阻塞等待"，
+            // 否则 Initialize 自己往队列塞东西就是在等自己。
+            WorkQueue.MarkMainThread();
+
             // 每执行完一批数据请求就主动索取一次重画：CAD 窗口失焦时不会自己重绘，
             // 否则实体已经进库、接口全报成功，画面上却要用户点一下窗口才出现。
             WorkQueue.AfterDrain = CadOps.RefreshView;

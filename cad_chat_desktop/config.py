@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 import os
@@ -67,6 +67,174 @@ def _value(obj: dict[str, Any], key: str, fallback: Any, cast: type) -> Any:
 
 # 任何按档位取端点的代码都得同时认这三个，不许再各写一份三元表达式。
 PROFILES = ("autocad", "zwcad", "freecad")
+
+# thinking 档位：界面上的下拉与 llm_factory 的发参共用这套取值，不许两边各写一份字面量。
+# 强度值不预设枚举——各模型认的档位各不相同，由用户人工填写（空=不发）。
+THINKING_MODES = ("auto", "on", "off")
+
+# 开发者模式的临时开关环境变量：不改 config.toml 也能把开发界面打开（值写 1/true/yes/on）
+DEVELOPER_MODE_ENV = "CADMCP_DEVELOPER_MODE"
+
+
+def _bool_value(obj: dict[str, Any], key: str, fallback: bool, env: str = "") -> bool:
+    """布尔配置字段：TOML 里写 true/false；env 那一项填 1/true/yes/on 时强制打开。
+
+    字符串当布尔用会出错（bool("false") 是 True），所以非 bool 的值一律回退并说一声。
+    """
+
+    v = obj.get(key)
+    if v is None:
+        parsed = fallback
+    elif isinstance(v, bool):
+        parsed = v
+    else:
+        logger.warning("配置字段 %s 的值 %r 不是 true/false，回退 %s", key, v, fallback)
+        parsed = fallback
+    if env:
+        flag = str(os.getenv(env) or "").strip().lower()
+        if flag in ("1", "true", "yes", "on"):
+            return True
+    return parsed
+
+
+def _enum_value(obj: dict[str, Any], key: str, fallback: str, allowed: tuple[str, ...]) -> str:
+    """枚举型配置字段：认不出的值回退默认并说一声，别让脏值一路传到发参处。"""
+
+    v = str(_value(obj, key, fallback, str) or "").strip().lower()
+    if v not in allowed:
+        logger.warning("配置字段 %s 的值 %r 不在 %s 里，回退 %s", key, v, "/".join(allowed), fallback)
+        return fallback
+    return v
+
+
+# 模型库：一条 = 一套完整的模型参数（名称/服务地址/Key/模型 id/温度/thinking 档位与强度）。
+# 顶层 llm_* 标量永远是「当前激活模型」的参数，切模型就是把这条复制进标量——
+# llm_factory / agent_runtime 因此完全不用认识这个列表。
+# 落盘写成 JSON 字符串（_dump_simple_toml 只认标量），读的时候也接受手写的 TOML 数组。
+def split_effort_options(raw: Any) -> list[str]:
+    """把「思考强度」输入拆成可选项列表：逗号/顿号分隔，去空去重，保持顺序。
+
+    单值就是单选项（老配置原样兼容）；多值时首个是默认生效值，
+    其余作为对话右下「思考」下拉里的可切换选项（见 set_intensity_options）。
+    """
+
+    if isinstance(raw, (list, tuple)):
+        # 模型库预设里的选项本来就是列表，别把 str(['low','high']) 拆成垃圾碎片
+        raw = ",".join(str(o) for o in raw)
+    text = str(raw or "").replace("，", ",").replace("、", ",")
+    options: list[str] = []
+    for part in text.split(","):
+        p = part.strip()
+        if p and p not in options:
+            options.append(p)
+    return options
+
+
+def _resolve_effort(obj: dict[str, Any], base_effort: str, base_opts: list[str]) -> tuple[str, list[str]]:
+    """把「思考强度」的两个字段（生效值 + 选项列表）一起读干净。
+
+    老配置只有 llm_thinking_effort 一个字段，手填过 "low,high" 这种多值时就地拆成选项、
+    生效值取首个；新配置选项在 llm_thinking_effort_options 里独立存。
+    """
+
+    eff_raw = str(_value(obj, "llm_thinking_effort", base_effort, str) or "").strip()
+    opts = split_effort_options(obj.get("llm_thinking_effort_options"))
+    if not opts:
+        opts = split_effort_options(eff_raw)
+    if eff_raw not in opts:
+        eff_raw = opts[0] if opts else eff_raw
+    return eff_raw, opts
+
+
+def normalize_model_entry(obj: Any) -> dict[str, Any] | None:
+    """把一条模型配置洗成干净 dict：脏字段回退默认，缺 name 的整条丢掉。"""
+
+    if not isinstance(obj, dict):
+        return None
+    name = str(obj.get("name") or "").strip()
+    if not name:
+        return None
+    try:
+        temp = float(obj.get("temperature", 0.2))
+    except (TypeError, ValueError):
+        temp = 0.2
+    mode = str(obj.get("thinking_mode") or "auto").strip().lower()
+    if mode not in THINKING_MODES:
+        mode = "auto"
+    options = split_effort_options(obj.get("thinking_effort_options") or obj.get("thinking_effort"))
+    return {
+        "name": name,
+        "base_url": str(obj.get("base_url") or "").strip(),
+        "api_key": str(obj.get("api_key") or "").strip(),
+        "model": str(obj.get("model") or "").strip(),
+        "temperature": temp,
+        "thinking_mode": mode,
+        # 生效值是选项列表的第一个；整份列表留给对话右下的强度下拉
+        "thinking_effort": options[0] if options else "",
+        "thinking_effort_options": options,
+    }
+
+
+def parse_model_entries(raw: Any) -> list[dict[str, Any]]:
+    """读 llm_models：JSON 字符串或 TOML 数组都认；坏 JSON 说一声按空表处理，同名后写的覆盖先写的。"""
+
+    if isinstance(raw, str):
+        if not raw.strip():
+            return []
+        try:
+            raw = json.loads(raw)
+        except Exception as e:
+            logger.warning("llm_models 不是合法 JSON（%s），按空模型库处理", e)
+            return []
+    if not isinstance(raw, list):
+        return []
+    entries: list[dict[str, Any]] = []
+    by_name: dict[str, int] = {}
+    for item in raw:
+        entry = normalize_model_entry(item)
+        if entry is None:
+            continue
+        idx = by_name.get(entry["name"])
+        if idx is None:
+            by_name[entry["name"]] = len(entries)
+            entries.append(entry)
+        else:
+            entries[idx] = entry
+    return entries
+
+
+def apply_model_entry(cfg: AppConfig, entry: dict[str, Any]) -> None:
+    """把一条模型库配置复制进顶层标量：运行侧只读标量，切模型只需要这一次复制。"""
+
+    cfg.llm_base_url = entry.get("base_url") or cfg.llm_base_url
+    cfg.llm_api_key = entry.get("api_key") or ""
+    cfg.llm_model = entry.get("model") or cfg.llm_model
+    cfg.llm_temperature = float(entry.get("temperature", cfg.llm_temperature))
+    cfg.llm_thinking_mode = str(entry.get("thinking_mode") or "auto")
+    cfg.llm_thinking_effort = str(entry.get("thinking_effort") or "")
+    # 切模型时把它的强度选项一起带过来，对话右下的「思考」下拉跟着换
+    cfg.llm_thinking_effort_options = [str(o) for o in (entry.get("thinking_effort_options") or []) if str(o).strip()]
+    cfg.llm_active_model = str(entry.get("name") or "")
+
+
+def find_model_entry(cfg: AppConfig, name: str) -> dict[str, Any] | None:
+    """按名字在模型库里找一条。"""
+
+    want = str(name or "").strip()
+    for entry in cfg.llm_models or []:
+        if str(entry.get("name") or "").strip() == want:
+            return entry
+    return None
+
+
+def activate_model(cfg: AppConfig, name: str) -> bool:
+    """切换当前模型：库里认这个名字才切，切完顶层标量就是它的参数。找不到返回 False。"""
+
+    entry = find_model_entry(cfg, name)
+    if entry is None:
+        return False
+    apply_model_entry(cfg, entry)
+    return True
 
 
 def normalize_profile(profile: Any) -> str:
@@ -177,6 +345,21 @@ class AppConfig:
     # 单次取数上限（条）：0 = 不补。后端已「取数不设限制」，
     # 不传条数参数就是一次取全量；设了正数只是给模型一个分页默认，模型自己写了仍按它的。
     read_limit_default: int = 0
+    # thinking 开关：auto=不带任何参数（服务端默认）；on/off=显式开关（网关实测只认
+    # extra_body 里的 thinking.type）。强度值按模型人工填写（如 low/high），
+    # 非空时作为 reasoning_effort 发出（实测只降 ~30%，介于开关之间）；空=不发。
+    llm_thinking_mode: str = "auto"
+    llm_thinking_effort: str = ""
+    # 当前配置的思考强度可选项（设置里手填，逗号分隔）：生效值只是其中一个，
+    # 对话右下「思考」下拉列的就是这份——不存顶层的话，不走模型库的手改配置会丢选项
+    llm_thinking_effort_options: list[str] = field(default_factory=list)
+    # 模型库（见 normalize_model_entry）：设置里维护，对话右下角下拉切换的就是它
+    llm_models: list[dict[str, Any]] = field(default_factory=list)
+    # 当前用的那条模型库条目的名字；空 = 顶层标量不是从库里来的（老配置就是这个状态）
+    llm_active_model: str = ""
+    # 开发者模式：默认 False=客户界面，工具页/日志页、原始端点与探测、开发计数、
+    # 提示词里的排障规则都不出现；True 时与以前完全一致。它只 gate 显示与提示词，不动执行行为。
+    developer_mode: bool = False
 
     @classmethod
     def default(cls) -> "AppConfig":
@@ -193,6 +376,7 @@ class AppConfig:
             d_profile="autocad",
             d_url="http://127.0.0.1:9100/mcp",
         )
+        _effort, _effort_opts = _resolve_effort(obj, "", [])
         return cls(
             llm_provider=_value(obj, "llm_provider", "openai_compat", str),
             llm_base_url=_value(obj, "llm_base_url", "http://127.0.0.1:1234/v1", str),
@@ -217,6 +401,12 @@ class AppConfig:
             turn_deadline_seconds=_value(obj, "turn_deadline_seconds", cls.turn_deadline_seconds, float),
             llm_context_tokens=_value(obj, "llm_context_tokens", cls.llm_context_tokens, int),
             read_limit_default=_value(obj, "read_limit_default", cls.read_limit_default, int),
+            llm_thinking_mode=_enum_value(obj, "llm_thinking_mode", "auto", THINKING_MODES),
+            llm_thinking_effort=_effort,
+            llm_thinking_effort_options=_effort_opts,
+            llm_models=parse_model_entries(obj.get("llm_models")),
+            llm_active_model=_value(obj, "llm_active_model", "", str).strip(),
+            developer_mode=_bool_value(obj, "developer_mode", cls.developer_mode, DEVELOPER_MODE_ENV),
         )
 
 
@@ -252,6 +442,7 @@ def load_config(config_path: Path) -> AppConfig:
         d_profile=base.mcp_endpoint_profile,
         d_url=base.mcp_endpoint_url,
     )
+    effort, effort_opts = _resolve_effort(obj, base.llm_thinking_effort, base.llm_thinking_effort_options)
     return AppConfig(
         llm_provider=_value(obj, "llm_provider", base.llm_provider, str),
         llm_base_url=_value(obj, "llm_base_url", base.llm_base_url, str),
@@ -276,6 +467,12 @@ def load_config(config_path: Path) -> AppConfig:
         turn_deadline_seconds=_value(obj, "turn_deadline_seconds", base.turn_deadline_seconds, float),
         llm_context_tokens=_value(obj, "llm_context_tokens", base.llm_context_tokens, int),
         read_limit_default=_value(obj, "read_limit_default", base.read_limit_default, int),
+        llm_thinking_mode=_enum_value(obj, "llm_thinking_mode", base.llm_thinking_mode, THINKING_MODES),
+        llm_thinking_effort=effort,
+        llm_thinking_effort_options=effort_opts,
+        llm_models=parse_model_entries(obj.get("llm_models")),
+        llm_active_model=_value(obj, "llm_active_model", base.llm_active_model, str).strip(),
+        developer_mode=_bool_value(obj, "developer_mode", base.developer_mode, DEVELOPER_MODE_ENV),
     )
 
 
@@ -307,6 +504,14 @@ def save_config(config_path: Path, cfg: AppConfig) -> None:
             "turn_deadline_seconds": cfg.turn_deadline_seconds,
             "llm_context_tokens": cfg.llm_context_tokens,
             "read_limit_default": cfg.read_limit_default,
+            "llm_thinking_mode": cfg.llm_thinking_mode,
+            "llm_thinking_effort": cfg.llm_thinking_effort,
+            "llm_thinking_effort_options": ",".join(cfg.llm_thinking_effort_options or []),
+            # 模型库写成一行 JSON 字符串：_dump_simple_toml 只认标量，别给它加嵌套表的新分支
+            "llm_models": json.dumps(cfg.llm_models or [], ensure_ascii=False),
+            "llm_active_model": cfg.llm_active_model,
+            # 保存设置时要把开发模式带回去：丢了它，界面上开着的开发模式会被这次写盘关掉
+            "developer_mode": cfg.developer_mode,
         }
     )
     config_path.write_text(s, encoding="utf-8")

@@ -1,6 +1,5 @@
 using System;
 using System.Net;
-using System.Threading.Tasks;
 
 namespace CadMcpPlugin
 {
@@ -9,19 +8,19 @@ namespace CadMcpPlugin
 /// </summary>
 public sealed partial class HttpServer
 {
-    private async Task<bool> TryHandleQuery(HttpListenerContext ctx, string method, string path)
+    private bool TryHandleQuery(HttpListenerContext ctx, string method, string path)
     {
         if (method == "GET" && string.Equals(path, "/drawing/info", StringComparison.OrdinalIgnoreCase))
         {
-            var data = await WorkQueue.Enqueue(() => CadOps.GetDrawingInfo()).ConfigureAwait(false);
-            await WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false)).ConfigureAwait(false);
+            var data = WorkQueue.Enqueue(() => CadOps.GetDrawingInfo());
+            WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false));
             return true;
         }
 
         if (method == "GET" && string.Equals(path, "/entities", StringComparison.OrdinalIgnoreCase))
         {
-            var data = await WorkQueue.Enqueue(() => CadOps.ListEntities(ctx.Request.QueryString)).ConfigureAwait(false);
-            await WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false)).ConfigureAwait(false);
+            var data = WorkQueue.Enqueue(() => CadOps.ListEntities(ctx.Request.QueryString));
+            WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false));
             return true;
         }
 
@@ -34,8 +33,8 @@ public sealed partial class HttpServer
             {
                 includeGeometry = Convert.ToBoolean(body["include_geometry"]);
             }
-            var data = await WorkQueue.Enqueue(() => CadOps.GetEntities(ids, includeGeometry)).ConfigureAwait(false);
-            await WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false)).ConfigureAwait(false);
+            var data = WorkQueue.Enqueue(() => CadOps.GetEntities(ids, includeGeometry));
+            WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false));
             return true;
         }
 
@@ -47,8 +46,8 @@ public sealed partial class HttpServer
             var x2 = Convert.ToDouble(body["x2"]);
             var y2 = Convert.ToDouble(body["y2"]);
             var mode = body.ContainsKey("mode") ? Convert.ToString(body["mode"]) : "crossing";
-            var data = await WorkQueue.Enqueue(() => CadOps.SelectByWindow(x1, y1, x2, y2, mode)).ConfigureAwait(false);
-            await WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false)).ConfigureAwait(false);
+            var data = WorkQueue.Enqueue(() => CadOps.SelectByWindow(x1, y1, x2, y2, mode));
+            WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false));
             return true;
         }
 

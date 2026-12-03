@@ -41,6 +41,14 @@ from PySide6.QtWidgets import (
 )
 
 from cad_chat_desktop.widgets_chat import AttachmentStrip, TurnWidget, UserBubble
+from cad_chat_desktop.widgets_picker import (
+    ComposerPickerPopup,
+    footer_model_label,
+    model_cards,
+    resolve_thinking_choice,
+    skill_choice_label,
+    thinking_choice_label,
+)
 from cad_chat_desktop.widgets_skill_picker import (
     compute_badge,
     compute_state_line,
@@ -56,6 +64,10 @@ from cad_chat_desktop.widgets_skill_picker import (
 
 # None 表示「没查过」，与「查过且不可用」必须区分开，否则状态面板会假绿
 _OK_TEXT: dict[Any, str] = {True: "正常", False: "不可用"}
+
+# 输入区那一行的提示语：中间列窄的时候它最先被挤，所以显示用短版，全文放 tooltip
+COMPOSER_HINT = "Enter 发送 · Shift+Enter 换行 · @ 挂技能"
+COMPOSER_HINT_FULL = "Enter 发送 · Shift+Enter 换行 · 打 @ 或点「@ 技能」挂技能包"
 
 
 def _state_dot(color: str):
@@ -93,10 +105,35 @@ def _std_icon(win: QMainWindow, name: str):
     return win.style().standardIcon(getattr(QStyle.StandardPixmap, name))
 
 
+# 能当图纸参考送进模型的图片后缀：拖拽与附件去重都按这一份判，别两处各写一遍
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+
+
+def drop_image_paths(mime) -> list[str]:
+    """从拖拽数据里挑本机图片文件；非本机 URL（网页拖图）与非图片后缀一律丢。"""
+
+    if mime is None or not mime.hasUrls():
+        return []
+    out: list[str] = []
+    for url in mime.urls():
+        if not url.isLocalFile():
+            continue
+        p = url.toLocalFile()
+        if p and Path(p).suffix.lower() in IMAGE_SUFFIXES and p not in out:
+            out.append(p)
+    return out
+
+
 class ChatInput(QPlainTextEdit):
-    """输入框：支持 Ctrl+V 直接粘贴截图（存成临时 png 后当附件）。"""
-    
+    """输入框：Ctrl+V 粘贴截图，或把图片文件直接拖进来；两种都走附件，不用文件选择框。"""
+
     images_pasted = Signal(object)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        """初始化对象。"""
+
+        super().__init__(parent)
+        self.setAcceptDrops(True)
 
     def insertFromMimeData(self, source) -> None:
         """执行insertFromMimeData相关逻辑。"""
@@ -116,6 +153,44 @@ class ChatInput(QPlainTextEdit):
                     self.images_pasted.emit([p])
                     return
         super().insertFromMimeData(source)
+
+    # ---------- 拖拽图片 ----------
+
+    def dragEnterEvent(self, event) -> None:
+        """只认本机图片文件；别的（选中的文本、非图片文件）交回基线处理，别把文本拖拽也断了。"""
+
+        if drop_image_paths(event.mimeData()):
+            event.acceptProposedAction()
+            self._set_drag_over(True)
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event) -> None:
+        if drop_image_paths(event.mimeData()):
+            event.acceptProposedAction()
+            return
+        super().dragMoveEvent(event)
+
+    def dragLeaveEvent(self, event) -> None:
+        self._set_drag_over(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event) -> None:
+        paths = drop_image_paths(event.mimeData())
+        self._set_drag_over(False)
+        if paths:
+            event.acceptProposedAction()
+            self.images_pasted.emit(paths)
+            return
+        super().dropEvent(event)
+
+    def _set_drag_over(self, on: bool) -> None:
+        """拖进来时描边：不点亮的话分不清"能放"还是"放了也没反应"。"""
+
+        self.setProperty("dragOver", "1" if on else "")
+        style = self.style()
+        style.unpolish(self)
+        style.polish(self)
 
 
 class ChatColumn(QScrollArea):
@@ -508,9 +583,12 @@ class MainWindow(QMainWindow):
     # 输入区技能下拉的选择（空串=自动，__none__=不使用技能）与技能文件导入请求
     skill_choice_changed = Signal(str)
     import_skill_requested = Signal()
+    # 输入区右下的两个下拉：切换模型库里的模型（按名字）、切 thinking 强度档位
+    model_switch_requested = Signal(str)
+    thinking_mode_changed = Signal(str)
 
-    def __init__(self) -> None:
-        """初始化对象。"""
+    def __init__(self, developer_mode: bool = False) -> None:
+        """初始化对象。developer_mode=False（客户默认）时工具页/日志页等开发项一律不建、不显示。"""
         
         super().__init__()
         self.setWindowTitle("CAD 绘图工作台")
@@ -518,6 +596,13 @@ class MainWindow(QMainWindow):
         # 顶栏一排控件要 680，中栏按 minimumWidth 排开才刚好放得下（再窄就截按钮文字）
         self.setMinimumSize(1280, 760)
 
+        self._developer_mode = bool(developer_mode)
+        # 右面板各页按 key 存着：菜单与内部跳转都按页找，不许写死 tab 下标——
+        # 客户界面少两页，下标一写死就会跳到错的页上
+        self._right_tab_widgets: dict[str, QWidget] = {}
+        # 不挂上标签页的开发页（工具页/日志页）宿主要留着引用：宿主被 Python 回收时它下面的
+        # 控件会一起没了，而 set_tools / append_log 照旧要往这些控件里写
+        self._dev_only_hosts: list[QWidget] = []
         self._right_min_width = 330
         self._right_last_size = 420
         self._busy = False
@@ -604,9 +689,13 @@ class MainWindow(QMainWindow):
         self.act_toggle_right.setCheckable(True)
         self.act_toggle_right.setChecked(True)
         menu_view.addSeparator()
-        for label, tab in (("状态页", 0), ("工具页", 1), ("技能页", 2), ("日志页", 3)):
+        # 页名到 key：真正的页在 _build_right_panel 里才建出来，所以这里只挂 key，点了再按 key 找
+        pages = [("状态页", "health"), ("工具页", "tools"), ("技能页", "skills"), ("日志页", "logs")]
+        for label, key in pages:
+            if not self._developer_mode and key in ("tools", "logs"):
+                continue
             act = menu_view.addAction(label)
-            act.triggered.connect(lambda _=False, i=tab: self.right_tabs.setCurrentIndex(i))
+            act.triggered.connect(lambda _=False, k=key: self._goto_right_tab(k))
 
     def _build_top_bar(self) -> QWidget:
         """执行_bar相关逻辑。"""
@@ -662,32 +751,37 @@ class MainWindow(QMainWindow):
         self.input_edit = ChatInput()
         self.input_edit.setObjectName("ChatInput")
         self.input_edit.setFixedHeight(76)
-        self.input_edit.setPlaceholderText("描述你要画的图纸内容；Enter 发送，Shift+Enter 换行，可直接 Ctrl+V 粘贴截图")
+        self.input_edit.setPlaceholderText("描述你要画的图纸内容；Enter 发送，Shift+Enter 换行；参考图片可 Ctrl+V 粘贴，或直接拖进这个框")
         self.input_edit.installEventFilter(self)
         root.addWidget(self.input_edit)
 
+        # 提示语单独一行：它和按钮挤同一行时，窄列下按钮会被压到比文案还窄，文字画到框外重叠
+        self.lbl_hint = QLabel(COMPOSER_HINT)
+        self.lbl_hint.setObjectName("ComposerHint")
+        self.lbl_hint.setToolTip(COMPOSER_HINT_FULL)
+        root.addWidget(self.lbl_hint)
+
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.lbl_hint = QLabel("Enter 发送 · Shift+Enter 换行 · 打 @ 或点「@ 技能」挂技能包")
-        self.lbl_hint.setObjectName("ComposerHint")
-        # 下拉只做「自动 / 不使用技能」这一个开关；点名某个技能包只有 @ 一条路，两处入口不抢同一件事
-        self.cmb_skill = QComboBox()
-        self.cmb_skill.setObjectName("CmbSkill")
-        self.cmb_skill.addItem("技能：自动")
-        self.cmb_skill.addItem("不使用技能")
-        self.cmb_skill.setToolTip("「技能：自动」按你这句话的关键词匹配技能包，命中后走规划/执行/复核三阶段并把工具收窄；「不使用技能」本轮谁都不匹配。要用指定的技能包请打 @ 或点「@ 技能」")
+        # 技能入口只做「自动 / 不使用技能」这一个开关；点名某个技能包只有 @ 一条路，两处入口不抢同一件事
+        self.btn_skill_choice = QPushButton("技能：自动")
+        self.btn_skill_choice.setObjectName("BtnPickSkillChoice")
+        self.btn_skill_choice.setToolTip("「技能：自动」按你这句话的关键词匹配技能包，命中后走规划/执行/复核三阶段并把工具收窄；「不使用技能」本轮谁都不匹配。要用指定的技能包请打 @ 或点「@ 技能」")
         # 父级必须是 central widget 而不是 QMainWindow：QMainWindow 的布局不接管任意子控件，
         self.skill_picker = SkillPickerPopup(self.centralWidget())
         self.skill_picker.setObjectName("SkillPicker")
         self.skill_picker.accepted.connect(self._accept_skill_pick)
         self.skill_picker.dismissed.connect(lambda: self.skill_picker.hide())
-        self.btn_image = QPushButton("添加图片")
+        # 模型与思考强度的浮层：贴在按钮上方，父级同上；键盘路由仍走 input_edit 的事件过滤器
+        self.picker = ComposerPickerPopup(self.centralWidget())
+        self.picker.model_picked.connect(self._on_model_card_picked)
+        self.picker.thinking_picked.connect(self._on_thinking_picked)
+        self.picker.skill_picked.connect(self._accept_skill_choice)
         # @ 点名的常驻入口：不靠用户自己想到打 @，点了就把全部可用技能摊出来
         self.btn_pick_skill = QPushButton("@ 技能")
         self.btn_pick_skill.setObjectName("BtnPickSkill")
         self.btn_pick_skill.setToolTip("从技能包里选一个挂到这一轮：候选按 @技能名 写进话术，输入区会标出「本轮技能」；停用的包不在候选里")
         self.btn_pick_skill.clicked.connect(self._on_pick_skill_clicked)
-        self.btn_image.setIcon(_std_icon(self, "SP_FileIcon"))
         self.btn_stop = QPushButton("停止")
         self.btn_stop.setObjectName("BtnStop")
         self.btn_stop.setIcon(_std_icon(self, "SP_BrowserStop"))
@@ -696,10 +790,18 @@ class MainWindow(QMainWindow):
         self.btn_send = QPushButton("发送")
         self.btn_send.setObjectName("BtnSend")
         self.btn_send.setIcon(_std_icon(self, "SP_ArrowForward"))
-        row.addWidget(self.lbl_hint)
-        row.addWidget(self.cmb_skill)
+        # 模型与思考强度：设置里存多条模型预设，这里随时切；点开是一个浮层，上半模型卡片、下半思考档位。
+        # 强度只切 auto/on/off 档位之外的那几个选项，每条模型自己配的「思考强度」值仍按设置里的带着
+        # （见 llm_factory._thinking_kwargs）
+        self.btn_model_pick = QPushButton("未配置")
+        self.btn_model_pick.setObjectName("BtnPickModel")
+        # 模型名在文案里就已省略（见 footer_model_label）；宽度下限在 _refresh_model_button 里按文案现算，
+        # 否则布局一挤，QPushButton 会把字画到框外面压住隔壁按钮
+        self.btn_model_pick.setToolTip("切换设置里存好的模型（服务地址 / Key / 模型 id / 温度 / thinking 各跟各的）；点开还能选思考强度。要增删模型请点右上「设置」")
+        self.btn_model_pick.clicked.connect(self._on_pick_model_clicked)
+        row.addWidget(self.btn_skill_choice)
         row.addStretch(1)
-        row.addWidget(self.btn_image)
+        row.addWidget(self.btn_model_pick)
         row.addWidget(self.btn_stop)
         row.addWidget(self.btn_send)
         root.addLayout(row)
@@ -738,6 +840,7 @@ class MainWindow(QMainWindow):
         hl.addWidget(self.lbl_health_issues)
         hl.addStretch(1)
         self.right_tabs.addTab(self.health_host, "状态")
+        self._right_tab_widgets["health"] = self.health_host
 
         # 工具
         tools_host = QWidget()
@@ -759,7 +862,12 @@ class MainWindow(QMainWindow):
         tl.addWidget(self.edit_tool_search)
         tl.addWidget(self.lbl_tools_count)
         tl.addWidget(self.tools_tree, 1)
-        self.right_tabs.addTab(tools_host, "工具")
+        # 工具页只给开发者：客户看不到原始工具名/参数表，也看不到「工具 N 个」这条计数。
+        # 控件照旧建出来（set_tools 还要往里写），不 addTab 就永远不会显示
+        self._dev_only_hosts.append(tools_host)
+        if self._developer_mode:
+            self.right_tabs.addTab(tools_host, "工具")
+            self._right_tab_widgets["tools"] = tools_host
 
         # 技能
         self.skills_panel = QWidget()
@@ -805,6 +913,8 @@ class MainWindow(QMainWindow):
         self.btn_workflow_advanced.setText("高级：直接改 JSON")
         self.btn_workflow_advanced.setCheckable(True)
         self.btn_workflow_advanced.setToolTip("参数是数组/嵌套对象、或表单没覆盖到时，直接编辑 JSON")
+        # 手写工作流 JSON 是开发/调试入口：客户只填上面的参数表单
+        self.btn_workflow_advanced.setVisible(self._developer_mode)
         self.workflow_input = QPlainTextEdit()
         self.workflow_input.setObjectName("WorkflowInput")
         self.workflow_input.setPlaceholderText("工作流 inputs，JSON 对象，可为空 {}")
@@ -839,8 +949,11 @@ class MainWindow(QMainWindow):
         )
         self.lbl_compute_trust = QLabel("计算档：未知")
         self.lbl_compute_trust.setObjectName("PanelMeta")
-        trust_row.addWidget(self.chk_compute_trust)
-        trust_row.addWidget(self.lbl_compute_trust)
+        # 「允许上传包执行自带 Python」连同当前计算档都是开发/运维项（tooltip 里就是环境变量与
+        # skill_state.json）：客户界面不摆这一行，服务端那一档照旧读写，只是不在界面上露出来
+        if self._developer_mode:
+            trust_row.addWidget(self.chk_compute_trust)
+            trust_row.addWidget(self.lbl_compute_trust)
         trust_row.addStretch(1)
         btn_row.addWidget(self.btn_refresh_skills)
         btn_row.addWidget(self.btn_import_skill)
@@ -855,7 +968,8 @@ class MainWindow(QMainWindow):
         manage_row.addWidget(self.btn_skill_manage)
         manage_row.addWidget(self.btn_run_workflow)
         manage_row.addStretch(1)
-        sl.addLayout(trust_row)
+        if self._developer_mode:
+            sl.addLayout(trust_row)
         sl.addWidget(self.skills_list, 2)
         sl.addWidget(self.lbl_skill_compute, 0)
         sl.addWidget(self.skills_steps, 2)
@@ -863,6 +977,7 @@ class MainWindow(QMainWindow):
         sl.addLayout(btn_row)
         sl.addLayout(manage_row)
         self.right_tabs.addTab(self.skills_panel, "技能")
+        self._right_tab_widgets["skills"] = self.skills_panel
 
         # 日志
         log_host = QWidget()
@@ -885,18 +1000,30 @@ class MainWindow(QMainWindow):
         self.log_view.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
         ll.addLayout(lrow)
         ll.addWidget(self.log_view, 1)
-        self.right_tabs.addTab(log_host, "日志")
+        # 日志页（全部/工具/错误 + 导出）是排障入口：客户界面不挂这一页，
+        # 记账照旧写进 _raw_logs，只是没有可见出口
+        self._dev_only_hosts.append(log_host)
+        if self._developer_mode:
+            self.right_tabs.addTab(log_host, "日志")
+            self._right_tab_widgets["logs"] = log_host
 
         self._raw_logs: list[str] = []
         panel.setMinimumWidth(self._right_min_width)
         return panel
+
+    def _goto_right_tab(self, key: str) -> None:
+        """切到右面板的某一页：按 key 找页，客户界面少几页也不会跳错地方。"""
+
+        widget = self._right_tab_widgets.get(key)
+        if widget is None:
+            return
+        self.right_tabs.setCurrentWidget(widget)
 
     def _wire(self) -> None:
         """执行_wire相关逻辑。"""
         
         self.btn_send.clicked.connect(self._on_send_clicked)
         self.btn_stop.clicked.connect(self.stop_requested.emit)
-        self.btn_image.clicked.connect(self._on_pick_image)
         self.input_edit.images_pasted.connect(self.add_images)
         self.btn_refresh_tools.clicked.connect(self.refresh_tools_requested.emit)
         self.btn_check_health.clicked.connect(self.check_health_requested.emit)
@@ -907,7 +1034,7 @@ class MainWindow(QMainWindow):
         self.btn_import_package.clicked.connect(self.import_package_requested.emit)
         self.btn_skill_manage.clicked.connect(self._on_skill_manage_clicked)
         self.chk_compute_trust.toggled.connect(self._on_compute_trust_toggled)
-        self.cmb_skill.currentIndexChanged.connect(self._on_skill_choice_changed)
+        self.btn_skill_choice.clicked.connect(self._on_skill_choice_clicked)
         self.btn_run_workflow.clicked.connect(self._on_run_workflow_clicked)
         self.btn_workflow_advanced.toggled.connect(self._on_workflow_advanced_toggled)
         self.skills_list.currentItemChanged.connect(self._on_skill_selected)
@@ -926,6 +1053,10 @@ class MainWindow(QMainWindow):
         self.cmb_log_level.currentIndexChanged.connect(self._render_logs)
         self.btn_log_clear.clicked.connect(self.clear_logs)
         self.btn_log_save.clicked.connect(self._save_logs)
+        # 浮层不是 Qt.Popup（会抢键盘），所以"点外面就收起"得靠应用级过滤器自己认
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
 
     # ---------- 会话栏 ----------
 
@@ -939,7 +1070,7 @@ class MainWindow(QMainWindow):
     def _is_image_path(self, p: str) -> bool:
         """执行_is_image_path相关逻辑。"""
         
-        return Path(str(p)).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".gif")
+        return Path(str(p)).suffix.lower() in IMAGE_SUFFIXES
 
     def add_images(self, paths: list[str]) -> None:
         """添加add_images相关逻辑。"""
@@ -986,15 +1117,6 @@ class MainWindow(QMainWindow):
             self._pending_images.remove(p)
         self._sync_attachments_ui()
 
-    def _on_pick_image(self) -> None:
-        """执行_on_pick_image相关逻辑。"""
-        
-        if self._busy:
-            return
-        p, _ = QFileDialog.getOpenFileName(self, "选择图片", "", "Images (*.png *.jpg *.jpeg *.webp *.gif)")
-        if p:
-            self.add_images([p])
-
     # ---------- 发送 / 输入 ----------
 
     def _on_send_clicked(self) -> None:
@@ -1005,7 +1127,7 @@ class MainWindow(QMainWindow):
             return
         text = self.input_edit.toPlainText().strip()
         if not text and not self._pending_images:
-            self.set_hint("输入内容或粘贴图片后才能发送")
+            self.set_hint("输入内容，或粘贴/拖入图片后才能发送")
             return
         # 不在这里清空：App 可能因为「未加载到工具」拒绝，那样长提示词就被吞了
         self.send_requested.emit(text)
@@ -1018,16 +1140,28 @@ class MainWindow(QMainWindow):
         # 话术已经发出去了：@ 弹层与输入框里的技能高亮都跟着收掉，别留着让人以为还在选
         self.skill_picker.hide_list()
         self._apply_input_skill_mark("")
-        self.set_hint("Enter 发送 · Shift+Enter 换行 · 打 @ 或点「@ 技能」挂技能包")
+        self.set_hint(COMPOSER_HINT)
 
     def set_hint(self, text: str) -> None:
         """执行_set_hint相关逻辑。"""
         
         self.lbl_hint.setText(text)
+        # 短版提示语会被窄列截断，长消息同理：全文一律挂在 tooltip 上
+        self.lbl_hint.setToolTip(COMPOSER_HINT_FULL if text == COMPOSER_HINT else str(text))
 
     def eventFilter(self, obj, event) -> bool:
         """执行eventFilter相关逻辑。"""
         
+        if obj is QApplication.instance():
+            # 浮层是内嵌子控件、不吃焦点，所以点别处/窗口失活得由这里收起；
+            # 两个入口按钮例外——它们的 clicked 会负责开合，这里收一次就变成"关不掉也打不开"
+            et = event.type()
+            if self.picker.is_open() and et in (QEvent.Type.MouseButtonPress, QEvent.Type.WindowDeactivate):
+                w = event.widget() if et == QEvent.Type.MouseButtonPress else None
+                inside = w is not None and (w is self.picker or self.picker.isAncestorOf(w) or w in (self.btn_model_pick, self.btn_skill_choice))
+                if not inside:
+                    self.picker.hide_list()
+            return False
         if obj is self.input_edit and event.type() == QEvent.Type.KeyPress:
             key = event.key()
             mods = event.modifiers()
@@ -1045,6 +1179,23 @@ class MainWindow(QMainWindow):
                     return True
                 if key == Qt.Key.Key_Escape:
                     self.skill_picker.hide_list()
+                    return True
+            if self.picker.is_open():
+                # 模型/思考/技能浮层同理：按键先归它，Esc 只关浮层，其余按键放行让字照样进输入框
+                if key == Qt.Key.Key_Up:
+                    self.picker.move_selection(-1)
+                    return True
+                if key == Qt.Key.Key_Down:
+                    self.picker.move_selection(1)
+                    return True
+                if key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+                    self.picker.toggle_section()
+                    return True
+                if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                    self.picker.accept_current()
+                    return True
+                if key == Qt.Key.Key_Escape:
+                    self.picker.hide_list()
                     return True
             if key == Qt.Key.Key_Escape:
                 if self._busy:
@@ -1200,14 +1351,24 @@ class MainWindow(QMainWindow):
             if w is not None:
                 w.deleteLater()
         self.chip_mcp.set_state(mcp.get("ok"), str(mcp.get("endpoint") or ""))
-        self.chip_cad.set_state(cad.get("ok"), f"via {cad.get('tool') or 'cad.ping'}")
+        self.chip_cad.set_state(cad.get("ok"), f"via {cad.get('tool') or 'cad.ping'}" if self._developer_mode
+                                else ("已检测到 CAD" if cad.get("ok") is True else "未检测到已连接的 CAD"))
         self.chip_llm.set_state(llm.get("ok"), f"{llm.get('base_url') or ''} / {llm.get('model') or ''}")
         loaded = int(getattr(self, "_loaded_tool_count", 0) or 0)
         probed = mcp.get("tools_count")
+        # 工具条数、mock 桥模式这类是开发/自检信息：客户界面上只说连上了什么，不报内部计数
+        if self._developer_mode:
+            mcp_extra = f"检查到 {probed if isinstance(probed, int) else '?'} 个 · 会话已加载 {loaded} 个 · 模式 {mcp.get('bridge_mode') or '未知'}"
+            cad_extra = f"经 {cad.get('tool') or 'cad.ping'} 探活"
+            llm_extra = f"{llm.get('model') or ''} · 可见模型 {llm.get('models_count') if isinstance(llm.get('models_count'), int) else '?'} 个"
+        else:
+            mcp_extra = str(mcp.get("endpoint") or "")
+            cad_extra = "已检测到 CAD" if cad.get("ok") is True else "未检测到已连接的 CAD"
+            llm_extra = str(llm.get("model") or "")
         for label, obj, extra in (
-            ("MCP 服务", mcp, f"检查到 {probed if isinstance(probed, int) else '?'} 个 · 会话已加载 {loaded} 个 · 模式 {mcp.get('bridge_mode') or '未知'}"),
-            ("CAD 插件", cad, f"经 {cad.get('tool') or 'cad.ping'} 探活"),
-            ("大模型", llm, f"{llm.get('model') or ''} · 可见模型 {llm.get('models_count') if isinstance(llm.get('models_count'), int) else '?'} 个"),
+            ("MCP 服务", mcp, mcp_extra),
+            ("CAD 插件", cad, cad_extra),
+            ("大模型", llm, llm_extra),
         ):
             self.health_cards.addWidget(self._health_card(label, obj.get("ok"), extra))
         issues = r.get("issues") if isinstance(r.get("issues"), list) else []
@@ -1215,7 +1376,9 @@ class MainWindow(QMainWindow):
         if isinstance(probed, int) and probed > 0 and loaded == 0:
             # 旁路数得到工具不等于聊天能发出去：这条不一致必须显式挂在"问题"里，
             # 否则用户只看到"正常"，却不知道为什么输入框发不动
-            issues.append(f"工具没加载到会话里（检查到 {probed} 个，会话 0 个），聊天发不出去：点「刷新工具」")
+            issues.append(f"工具没加载到会话里（检查到 {probed} 个，会话 0 个），聊天发不出去：点「刷新工具」"
+                          if self._developer_mode else
+                          "工具还没连上，消息发不出去：点「刷新工具」重试，或在「设置 → CAD 连接」里确认后端")
         self.lbl_health_issues.setText("问题：" + ("\n".join(f"· {i}" for i in issues) if issues else "无"))
         self._set_issues_severity(bool(issues))
         self.lbl_health_checked.setText("检查时间：" + QDateTime.currentDateTime().toString("HH:mm:ss"))
@@ -1312,12 +1475,33 @@ class MainWindow(QMainWindow):
             top.setHidden(not hit)
 
     def skill_choice(self) -> str:
-        """输入区技能下拉的当前选择："" = 自动匹配，"__none__" = 不使用技能。
+        """输入区技能选择的当前值："" = 自动匹配，"__none__" = 不使用技能。
 
-        下拉只有这两项——点名具体技能包是 @ 的活，不在这个开关里重复一份。
+        只有这两档——点名具体技能包是 @ 的活，不在这个开关里重复一份。
         """
 
-        return "" if self.cmb_skill.currentIndex() <= 0 else "__none__"
+        return str(getattr(self, "_skill_choice", "") or "")
+
+    def _on_skill_choice_clicked(self) -> None:
+        """技能入口：与模型入口同一个浮层控件，只换内容（两选项）。"""
+
+        if self.picker.is_open() and self.picker.current_mode() == "skill":
+            self.picker.hide_list()
+            return
+        self.picker.show_skill_mode(self.skill_choice())
+        self.picker.place_near(self.btn_skill_choice.mapToGlobal(QPoint(0, 0)))
+        self.picker.open_list()
+        self.input_edit.setFocus()
+
+    def _accept_skill_choice(self, choice: str) -> None:
+        """浮层里选完技能：值写进 `_skill_choice`，再走原来那条 `skill_choice_changed` 通知链。"""
+
+        self._skill_choice = "" if str(choice or "") == "" else "__none__"
+        self.btn_skill_choice.setText(skill_choice_label(self._skill_choice))
+        self.btn_skill_choice.setMinimumWidth(self.btn_skill_choice.sizeHint().width())
+        self.picker.hide_list()
+        self.input_edit.setFocus()
+        self._on_skill_choice_changed(0)
 
     def _on_skill_choice_changed(self, _idx: int) -> None:
         """执行_skill_choice_changed相关逻辑。"""
@@ -1338,6 +1522,8 @@ class MainWindow(QMainWindow):
 
         text = self.input_edit.toPlainText()
         pos = self.input_edit.textCursor().position()
+        # 一开始打字/移动光标，模型与技能浮层就收起：这个槽每个按键都触发，收起顺带解决了"点外面"
+        self.picker.hide_list()
         active, query = mention_query(text, pos)
         if not active:
             self.skill_picker.hide_list()
@@ -1537,7 +1723,13 @@ class MainWindow(QMainWindow):
         # 没有 workflow 的包点运行只会抛「workflow definition is empty」，按钮要消失而不是灰着留个坑。
         # 判据必须用 summary 里的字段：列表接口不带 workflow definition，只读它会把每个包都误判成没工作流
         # 停用的包同样要藏：服务端对它的 compute 与骨架一律 409，留着按钮就是给了一个点了必失败的动作
-        self.btn_run_workflow.setVisible((bool(raw.get("has_workflow")) or bool(steps)) and raw.get("enabled") is not False)
+        # compute 声明了却被信任档挡下时，compute 步必失败：藏按钮，徽标（compute_state_line）已说破原因
+        compute_blocked = bool(raw.get("compute_declared")) and not bool(raw.get("compute_executable", raw.get("has_compute")))
+        self.btn_run_workflow.setVisible(
+            (bool(raw.get("has_workflow")) or bool(steps))
+            and raw.get("enabled") is not False
+            and not compute_blocked
+        )
 
     def _apply_manage_button(self, raw: dict[str, Any], sid: str) -> None:
         """管理按钮只有一个，文案跟着选中的包走：删除 / 停用 / 恢复三选一。
@@ -1719,7 +1911,7 @@ class MainWindow(QMainWindow):
         item = self.skills_list.currentItem()
         if item is None:
             self.append_log("技能列表为空：先点「刷新技能」，或确认服务端 /skills 有内容")
-            self.right_tabs.setCurrentIndex(2)
+            self._goto_right_tab("skills")
             return
         sid = str(item.data(Qt.ItemDataRole.UserRole) or "").strip()
         if not sid:
@@ -1821,6 +2013,8 @@ class MainWindow(QMainWindow):
         """执行resizeEvent相关逻辑。"""
         
         super().resizeEvent(event)
+        # 浮层锚在按钮上沿，窗口一改尺寸位置就不对了：直接收起，比跟着重算便宜
+        self.picker.hide_list()
         # 拖动窗口时不逐个气泡同步算高度，合并到一次延时里
         self.chat._schedule_chat_size_sync(scroll_to_bottom=self.chat.at_bottom())
 
@@ -1854,7 +2048,6 @@ class MainWindow(QMainWindow):
         self._busy = busy        # 主入口不能因为忙就变成死键：发送禁用、停止可用，两个动作分开
         self.btn_send.setEnabled(not busy)
         self.btn_stop.setEnabled(busy)
-        self.btn_image.setEnabled(not busy)
         self.btn_refresh_tools.setEnabled(not busy and not self._bootstrapping)
         self.btn_check_health.setEnabled(not busy)
         self.btn_settings.setEnabled(not busy and not self._bootstrapping)
@@ -1863,13 +2056,17 @@ class MainWindow(QMainWindow):
         self.btn_run_workflow.setEnabled(not busy and not self._bootstrapping)
         self.btn_import_skill.setEnabled(not busy and not self._bootstrapping)
         # 一轮里不许改技能选择：中途换会让步骤卡和实际 bind 的工具对不上
-        self.cmb_skill.setEnabled(not busy)
+        self.btn_skill_choice.setEnabled(not busy)
+        # 模型与强度同理：一轮已经按当前参数起跑，中途换只会让界面显示和实际发的对不上
+        self.btn_model_pick.setEnabled(not busy)
+        if busy:
+            self.picker.hide_list()
         turn = getattr(self, "_turn", None)
         if turn is not None:
             turn.set_busy(busy)
         # 等待期间不锁输入框：用户可以先把下一条想好
         self.input_edit.setReadOnly(False)
-        self.set_hint("正在执行，Enter 无效；可点「停止」或按 Esc 中断" if busy else "Enter 发送 · Shift+Enter 换行 · 打 @ 或点「@ 技能」挂技能包")
+        self.set_hint("正在执行，Enter 无效；可点「停止」或按 Esc 中断" if busy else COMPOSER_HINT)
         self.set_busy_note("● 运行中" if busy else "")
 
     def set_bootstrapping(self, busy: bool) -> None:
@@ -1926,3 +2123,93 @@ class MainWindow(QMainWindow):
         """执行_set_model_label相关逻辑。"""
         
         self.cfg_model_label = str(label or "模型")
+
+    # ---------- 输入区右下的模型 / 思考强度浮层 ----------
+    def set_model_choices(self, entries: list[dict], active_name: str, current_model_id: str) -> None:
+        """把模型库灌进浮层与模型按钮文案；库里没东西时按钮直说未配置，且不发任何切换信号。"""
+
+        self._model_cards = model_cards(entries, active_name)
+        names = [c.name for c in self._model_cards]
+        want = str(active_name or "").strip()
+        # 库里没有标记为激活的那条时按第一条显示：按钮上永远显示"视觉上选中的"那条
+        self._model_choice_name = want if want in names else (names[0] if names else "")
+        if not names:
+            self._model_btn_tooltip = (
+                "模型库是空的：到「设置 → 已存模型」里另存当前配置（当前 {0}），就能在这里切换".format(current_model_id or "未配置")
+            )
+        else:
+            self._model_btn_tooltip = (
+                "切换设置里存好的模型（服务地址 / Key / 模型 id / 温度 / thinking 各跟各的）；"
+                "浮层左栏选模型、右栏选思考强度。要增删模型请点右上「设置」"
+            )
+        self._refresh_model_button()
+        self._prefill_picker()
+
+    def current_model_choice(self) -> str:
+        """按钮上视觉选中的那条模型名（用户没点过"使用此模型"时它和激活那条可能不同）。"""
+
+        return str(getattr(self, "_model_choice_name", "") or "")
+
+    def set_intensity_options(self, options: list[str], mode: str, effort: str) -> None:
+        """记下思考段的可选项与当前选中项，刷按钮文案并把浮层那一段重填。
+
+        选项来自当前选中模型的「思考强度」（逗号分隔的多个值）；选中「思考：low」这类
+        就是 on 档位 + 该强度值（data 编成 "on:low"，由 App 拆开写回配置）。
+        不保留独立的「开」档——开思考必然带一个具体强度，档位和强度一次选完。
+        """
+
+        self._thinking_options = [str(o).strip() for o in (options or []) if str(o).strip()]
+        # 当前是 on 但该强度不在选项里（比如预设被改过）：回落到默认档显示
+        self._thinking_choice = resolve_thinking_choice(self._thinking_options, mode, effort)
+        self._refresh_model_button()
+        self._prefill_picker()
+
+    def _refresh_model_button(self) -> None:
+        """按钮上只放模型名：思考强度在浮层右栏里看，按钮文案越短越不容易把那一行挤爆。"""
+
+        text = footer_model_label(getattr(self, "_model_cards", []) or [], self.current_model_choice())
+        think = thinking_choice_label(getattr(self, "_thinking_choice", "auto"))
+        self.btn_model_pick.setText(text)
+        base = getattr(self, "_model_btn_tooltip", "") or "切换设置里存好的模型"
+        self.btn_model_pick.setToolTip(f"{base}\n当前模型：{self.current_model_choice() or '未配置'} · 当前思考强度：{think}")
+        # 文案改了就重贴宽度下限：布局再窄也宁可挤别的控件，也不能让按钮文字溢出到隔壁
+        self.btn_model_pick.setMinimumWidth(self.btn_model_pick.sizeHint().width())
+
+    def _prefill_picker(self) -> None:
+        """浮层内容始终从这两份缓存现填：打开面板这条路径上绝不读配置、更不发 HTTP。"""
+
+        self.picker.show_model_mode(
+            list(getattr(self, "_model_cards", []) or []),
+            self.current_model_choice(),
+            getattr(self, "_thinking_options", []) or [],
+            str(getattr(self, "_thinking_choice", "auto")),
+        )
+
+    def _on_pick_model_clicked(self) -> None:
+        """模型入口：开/关同一个浮层；打开后焦点仍留在输入框，按键路由才不断。"""
+
+        if self.picker.is_open() and self.picker.current_mode() == "model":
+            self.picker.hide_list()
+            return
+        self._prefill_picker()
+        self.picker.place_near(self.btn_model_pick.mapToGlobal(QPoint(0, 0)))
+        self.picker.open_list()
+        self.input_edit.setFocus()
+
+    def _on_model_card_picked(self, name: str) -> None:
+        """点卡片 = 切模型：按钮文案先对齐，切换请求交给 App（改配置与落盘在那边）。"""
+
+        picked = str(name or "")
+        if not picked:
+            return
+        self._model_choice_name = picked
+        self._refresh_model_button()
+        self.picker.hide_list()
+        self.model_switch_requested.emit(picked)
+
+    def _on_thinking_picked(self, data: str) -> None:
+        """思考段选中：`auto` / `off` / `on:<effort>`，与原来那个下拉的 data 语义一字不差。"""
+
+        mode = str(data or "")
+        if mode:
+            self.thinking_mode_changed.emit(mode)

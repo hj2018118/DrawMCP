@@ -1,6 +1,5 @@
 using System;
 using System.Net;
-using System.Threading.Tasks;
 
 namespace CadMcpPlugin
 {
@@ -9,7 +8,7 @@ namespace CadMcpPlugin
 /// </summary>
 public sealed partial class HttpServer
 {
-    private async Task<bool> TryHandleEdit(HttpListenerContext ctx, string method, string path)
+    private bool TryHandleEdit(HttpListenerContext ctx, string method, string path)
     {
         if (method == "POST" && string.Equals(path, "/edit/undo", StringComparison.OrdinalIgnoreCase))
         {
@@ -19,8 +18,8 @@ public sealed partial class HttpServer
             {
                 steps = Convert.ToInt32(body["steps"]);
             }
-            var data = await WorkQueue.Enqueue(() => CadOps.Undo(steps)).ConfigureAwait(false);
-            await WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false)).ConfigureAwait(false);
+            var data = WorkQueue.Enqueue(() => CadOps.Undo(steps));
+            WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false));
             return true;
         }
 
@@ -32,8 +31,8 @@ public sealed partial class HttpServer
             {
                 steps = Convert.ToInt32(body["steps"]);
             }
-            var data = await WorkQueue.Enqueue(() => CadOps.Redo(steps)).ConfigureAwait(false);
-            await WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false)).ConfigureAwait(false);
+            var data = WorkQueue.Enqueue(() => CadOps.Redo(steps));
+            WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false));
             return true;
         }
 
@@ -50,8 +49,8 @@ public sealed partial class HttpServer
                 colorAci = Convert.ToInt32(body["color_aci"]);
             }
             var layer = body.ContainsKey("layer") ? Convert.ToString(body["layer"]) : null;
-            var data = await WorkQueue.Enqueue(() => CadOps.Hatch(boundaryEntityId, pattern, scale, angleDeg, colorAci, layer)).ConfigureAwait(false);
-            await WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false)).ConfigureAwait(false);
+            var data = WorkQueue.Enqueue(() => CadOps.Hatch(boundaryEntityId, pattern, scale, angleDeg, colorAci, layer));
+            WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false));
             return true;
         }
 
@@ -62,8 +61,8 @@ public sealed partial class HttpServer
             var line2EntityId = body.ContainsKey("line2_entity_id") ? Convert.ToString(body["line2_entity_id"]) : null;
             var radius = Convert.ToDouble(body["radius"]);
             var trim = body.ContainsKey("trim") ? Convert.ToBoolean(body["trim"]) : true;
-            var data = await WorkQueue.Enqueue(() => CadOps.FilletLines(line1EntityId, line2EntityId, radius, trim)).ConfigureAwait(false);
-            await WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false)).ConfigureAwait(false);
+            var data = WorkQueue.Enqueue(() => CadOps.FilletLines(line1EntityId, line2EntityId, radius, trim));
+            WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false));
             return true;
         }
 
@@ -75,8 +74,8 @@ public sealed partial class HttpServer
             var d1 = Convert.ToDouble(body["d1"]);
             var d2 = Convert.ToDouble(body["d2"]);
             var trim = body.ContainsKey("trim") ? Convert.ToBoolean(body["trim"]) : true;
-            var data = await WorkQueue.Enqueue(() => CadOps.ChamferLines(line1EntityId, line2EntityId, d1, d2, trim)).ConfigureAwait(false);
-            await WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false)).ConfigureAwait(false);
+            var data = WorkQueue.Enqueue(() => CadOps.ChamferLines(line1EntityId, line2EntityId, d1, d2, trim));
+            WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false));
             return true;
         }
 

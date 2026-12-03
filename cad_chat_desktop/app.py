@@ -25,7 +25,7 @@ from cad_chat_desktop.agent_runtime import ToolEvent, run_tool_calling_chat
 from cad_chat_desktop.answer_audit import audit_answer, completion_gap_note, record_write_call
 from cad_chat_desktop.chat_history import (clear_history, record_to_display_text,
                                            records_to_messages_with_facts, tool_facts_line, tool_key_points)
-from cad_chat_desktop.config import PROFILES, AppConfig, load_config, profile_label, resolve_endpoint, save_config
+from cad_chat_desktop.config import PROFILES, THINKING_MODES, AppConfig, activate_model, find_model_entry, load_config, profile_label, resolve_endpoint, save_config, split_effort_options
 from cad_chat_desktop.context_budget import describe_trim
 from cad_chat_desktop.drawing_checklist import expected_from, render_missing_note
 from cad_chat_desktop.mcp_client import McpHttpClient
@@ -749,11 +749,24 @@ class HealthCheckWorker(QThread):
         except Exception:
             pass
 
-        if mcp_ok:
+        if mcp_ok and (bridge_mode or "").lower() == "mock":
+            # mock 桥的 cad.ping 永远 ok——那是模拟后端自证，不是探活。
+            # 不显式判否的话，用户看到"CAD 插件正常"绿灯，CAD 里却什么都没发生。
+            cad_ok = False
+            if getattr(self._cfg, "developer_mode", False):
+                issues.append("CAD 探活无效：当前 MCP 服务运行在 mock 桥，cad.ping 由模拟后端作答，不代表真实 CAD 插件在线。"
+                              "要连真实 CAD 请用「一键启动.bat autocad」（或 zwcad / freecad）重启服务")
+            else:
+                # 客户界面不提 mock 桥与启动脚本，只说下一步该做什么
+                issues.append(f"未检测到已连接的 CAD，请在「设置」中选择 CAD 后端，或确认对应 {profile_label(self._cfg.mcp_endpoint_profile)} 已启动。")
+        elif mcp_ok:
             has_ping = any(str(t.get("name") or "") == "cad.ping" for t in tools if isinstance(t, dict))
             if not has_ping:
                 cad_ok = None
-                issues.append("CAD 检查不可用：工具 cad.ping 不存在（MCP tools/list 未返回该工具）")
+                if getattr(self._cfg, "developer_mode", False):
+                    issues.append("CAD 检查不可用：工具 cad.ping 不存在（MCP tools/list 未返回该工具）")
+                else:
+                    issues.append("CAD 状态无法确认：请在「设置」中选择 CAD 后端，并确认对应 CAD 已启动。")
             else:
                 try:
                     mcp.timeout_seconds = 30.0
@@ -769,18 +782,27 @@ class HealthCheckWorker(QThread):
                             time.sleep(0.2)
                     if last_err is not None:
                         cad_ok = None
-                        issues.append(f"CAD 插件检查超时：{type(last_err).__name__}: {last_err}"
-                                      f"（{profile_label(self._cfg.mcp_endpoint_profile)} 忙时可能出现，不代表不可用）")
+                        if getattr(self._cfg, "developer_mode", False):
+                            issues.append(f"CAD 插件检查超时：{type(last_err).__name__}: {last_err}"
+                                          f"（{profile_label(self._cfg.mcp_endpoint_profile)} 忙时可能出现，不代表不可用）")
+                        else:
+                            issues.append(f"CAD 插件检查超时（{profile_label(self._cfg.mcp_endpoint_profile)} 可能正忙，不代表不可用）。请稍后重试。")
                     elif cad_ok is False:
-                        issues.append("CAD 插件不可用：cad.ping 返回 ok=false（请确认 "
-                                      f"{profile_label(self._cfg.mcp_endpoint_profile)} 的插件已启动并监听 /health；"
-                                      f"MCP 端点={self._cfg.mcp_endpoint_url}）")
-                        if self._cfg.mcp_endpoint_note:
-                            # 档位说连着中望、端点却被脚本写死的环境变量顶回 9100 —— 不说出来就只能靠截图猜
-                            issues.append(self._cfg.mcp_endpoint_note)
+                        if getattr(self._cfg, "developer_mode", False):
+                            issues.append("CAD 插件不可用：cad.ping 返回 ok=false（请确认 "
+                                          f"{profile_label(self._cfg.mcp_endpoint_profile)} 的插件已启动并监听 /health；"
+                                          f"MCP 端点={self._cfg.mcp_endpoint_url}）")
+                            if self._cfg.mcp_endpoint_note:
+                                # 档位说连着中望、端点却被脚本写死的环境变量顶回 9100 —— 不说出来就只能靠截图猜
+                                issues.append(self._cfg.mcp_endpoint_note)
+                        else:
+                            issues.append(f"CAD 插件未响应，请确认 {profile_label(self._cfg.mcp_endpoint_profile)} 已启动并加载 DrawMCP 插件。")
                 except Exception as e:
                     cad_ok = False
-                    issues.append(f"CAD 插件不可用：{type(e).__name__}: {e}")
+                    if getattr(self._cfg, "developer_mode", False):
+                        issues.append(f"CAD 插件不可用：{type(e).__name__}: {e}")
+                    else:
+                        issues.append("CAD 插件不可用，请确认对应 CAD 已启动并加载 DrawMCP 插件。")
 
         llm_ok = False
         llm_models: int | None = None
@@ -831,9 +853,11 @@ class App:
         
         self._config_path = Path(__file__).resolve().parent / "config.toml"
         self.cfg = load_config(self._config_path)
-        self.win = MainWindow()
+        # 开发模式由配置决定（默认 False=客户界面）：窗口按这个开关决定建不建工具页/日志页等开发项
+        self.win = MainWindow(developer_mode=bool(getattr(self.cfg, "developer_mode", False)))
         self.win.set_cad_profile(self.cfg.mcp_endpoint_profile)
         self.win.set_model_label(self.cfg.llm_model)
+        self._refresh_model_pickers()
 
         self.mcp = McpHttpClient(self.cfg.mcp_endpoint_url)
         self.mcp_initialized = False
@@ -886,6 +910,8 @@ class App:
         self.win.compute_trust_toggled.connect(self.on_compute_trust_toggled)
         self.win.run_workflow_requested.connect(self.run_workflow)
         self.win.cad_profile_changed.connect(self.on_cad_profile_changed)
+        self.win.model_switch_requested.connect(self.on_model_switch)
+        self.win.thinking_mode_changed.connect(self.on_thinking_mode_changed)
         self.win.close_requested.connect(self.on_close_requested)
         self.win.confirm_answered.connect(self.on_confirm_answered)
         self.win.session_new_requested.connect(self.new_session)
@@ -1067,6 +1093,7 @@ class App:
         path_changed = new_path != self._history_path
         self._history_path = new_path
         self.win.set_model_label(self.cfg.llm_model)
+        self._refresh_model_pickers()
         self._reset_mcp_client()
         self.win.set_cad_profile(self.cfg.mcp_endpoint_profile)
         if path_changed:
@@ -1077,6 +1104,72 @@ class App:
             self._reload_history()
         self.refresh_tools()
         self.check_health()
+
+    def _refresh_model_pickers(self) -> None:
+        """把模型库与 thinking 档位/强度选项同步到输入区右下的两个下拉。"""
+
+        self.win.set_model_choices(self.cfg.llm_models, self.cfg.llm_active_model, self.cfg.llm_model)
+        self.win.set_intensity_options(self._thinking_effort_options(), self.cfg.llm_thinking_mode, self.cfg.llm_thinking_effort)
+
+    def _thinking_effort_options(self) -> list[str]:
+        """当前可选的思考强度：激活预设 → 右下下拉当前显示的那条预设 → 顶层选项 → 顶层生效值。
+
+        两处都不能省：
+        - 用户没点过「使用此模型」时 llm_active_model 是空的，但模型下拉视觉上已选中某条预设；
+          强度选项必须跟着视觉上那条走，否则「编辑所选里改了强度、保存后右下不变化」。
+        - 不走模型库、只在设置里手填强度时，选项从顶层字段兜底
+          （这正是「设置了但右下不跟着变」当初缺的那一环）。
+        """
+
+        name = str(self.cfg.llm_active_model or "").strip() or str(self.win.current_model_choice() or "")
+        entry = find_model_entry(self.cfg, name) or {}
+        opts = [str(o) for o in (entry.get("thinking_effort_options") or []) if str(o).strip()]
+        if not opts:
+            opts = [str(o) for o in (self.cfg.llm_thinking_effort_options or []) if str(o).strip()]
+        if not opts:
+            opts = split_effort_options(self.cfg.llm_thinking_effort)
+        return opts
+
+    def on_model_switch(self, name: str) -> None:
+        """对话右下选了另一条模型：参数复制进顶层标量、落盘，下一句话就用它。"""
+
+        if self._busy_now():
+            self.win.set_hint("正在执行，先停止再切换模型")
+            self._refresh_model_pickers()
+            return
+        if not activate_model(self.cfg, name):
+            self.win.add_note(f"模型库里没有「{name}」，未切换；可能它在设置里被删了，重开设置刷新一下。")
+            self._refresh_model_pickers()
+            return
+        save_config(self._config_path, self.cfg)
+        self.win.set_model_label(self.cfg.llm_model)
+        self._refresh_model_pickers()
+        self.update_status(f"已切换模型：{name}（{self.cfg.llm_model}）")
+        self.win.append_log(f"已切换到模型「{name}」：{self.cfg.llm_model} @ {self.cfg.llm_base_url}")
+
+    def on_thinking_mode_changed(self, mode: str) -> None:
+        """对话右下切 thinking：auto/on/off 档位之外，"on:low" 表示切到设置里配过的某个强度。"""
+
+        data = str(mode or "").strip()
+        effort = ""
+        if data.startswith("on:"):
+            m, effort = "on", data[3:].strip()
+            if not effort:
+                m, effort = "on", None
+        else:
+            m = data
+            effort = None
+        if m not in THINKING_MODES:
+            self._refresh_model_pickers()
+            return
+        self.cfg.llm_thinking_mode = m
+        if effort:
+            # 选中的强度写回顶层生效值；整份选项列表仍在模型库预设里，下拉不会因此变窄
+            self.cfg.llm_thinking_effort = effort
+        save_config(self._config_path, self.cfg)
+        label = f"{m}（{effort}）" if effort else m
+        self.update_status(f"thinking 档位：{label}")
+        self._refresh_model_pickers()
 
     def on_cad_profile_changed(self, profile: str) -> None:
         """执行CAD相关逻辑。"""
@@ -1146,8 +1239,12 @@ class App:
             # 界面拿全量（含停用，才能选中它恢复），聊天与模型拿可用
             self.win.set_skills(self.skills_all_raw)
             self._read_compute_trust()
-            self.win.append_log(f"tools loaded: {len(self.lc_tools)}, skills: {len(self.skills_raw)}" + (f"（另有 {len(self.skills_all_raw) - len(self.skills_raw)} 个已停用）" if len(self.skills_all_raw) > len(self.skills_raw) else ""))
-            self.update_status(f"tools={len(self.lc_tools)}")
+            if getattr(self.cfg, "developer_mode", False):
+                self.win.append_log(f"tools loaded: {len(self.lc_tools)}, skills: {len(self.skills_raw)}" + (f"（另有 {len(self.skills_all_raw) - len(self.skills_raw)} 个已停用）" if len(self.skills_all_raw) > len(self.skills_raw) else ""))
+                self.update_status(f"tools={len(self.lc_tools)}")
+            else:
+                # 客户界面不显示 tools=N 这类开发计数，状态栏只说连上了
+                self.update_status("就绪")
         except Exception as e:
             self.on_bootstrap_failed(f"{type(e).__name__}: {e}")
             return

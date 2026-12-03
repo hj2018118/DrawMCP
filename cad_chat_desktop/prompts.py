@@ -19,3 +19,30 @@ SYSTEM_PROMPT = """你是 CAD 助手。你可以调用工具来操作 CAD。
 14. 对照类提问（「两种方法」「两条路各算一遍」「对不对得上」）要把每个入口本轮都真调过，才许说「一致」：只调了其中一个，就只报这一个的结果，另一个照实说「没验证」——不许拿一个入口顺带算出的两个量当成两条路互相印证。
 """
 
+# 排障那条规则（引用 data/request_id）只对开发者有意义：客户既看不到这些字段，
+# 也不该在回答里被模型引用出来，所以它单独留在 SYSTEM_PROMPT 里由开发者模式带上。
+_DEV_RULE_MARK = "request_id"
+
+
+def build_system_prompt(developer_mode: bool = False) -> str:
+    """按开发者模式拼系统提示。
+
+    开着时原样返回 SYSTEM_PROMPT（与以前一字不差）；关着时去掉排障那条并把后面的规则重新编号。
+    """
+
+    if developer_mode:
+        return SYSTEM_PROMPT
+    head, sep, body = SYSTEM_PROMPT.partition("规则：\n")
+    if not sep:
+        return SYSTEM_PROMPT
+    kept: list[str] = []
+    for line in body.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        _, _, text = s.partition(". ")
+        if _DEV_RULE_MARK in text:
+            continue
+        kept.append(text)
+    return f"{head}{sep}" + "\n".join(f"{i}. {t}" for i, t in enumerate(kept, start=1)) + "\n"
+

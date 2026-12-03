@@ -24,7 +24,7 @@ from cad_chat_desktop.context_budget import (describe_overflow, enforce_budget, 
                                              estimate_text_tokens, is_context_overflow)
 from cad_chat_desktop.drawing_checklist import build_trace, diff
 from cad_chat_desktop.llm_factory import create_llm
-from cad_chat_desktop.prompts import SYSTEM_PROMPT
+from cad_chat_desktop.prompts import build_system_prompt
 from cad_chat_desktop.read_defaults import apply_read_default
 
 logger = logging.getLogger("cad_mcp.desktop.runtime")
@@ -151,6 +151,45 @@ def _chunk_text(chunk: Any) -> str:
     return ""
 
 
+def _rate_limit_wait_seconds(err: Exception) -> float:
+    """不是限流类异常返回 0；是则给出该等的秒数。
+
+    实测网关（并行请求数按 key 限死）的 429 报文带 "Limit resets at: YYYY-MM-DD HH:MM:SS UTC" 绝对时间：
+    等到点上再发最省墙钟；解析不了就退到固定 10 秒。上限 45 秒——阶段墙钟（planner 60s）扛不住更长的等待。
+    """
+
+    text = f"{type(err).__name__} {err}"
+    if "ratelimit" not in type(err).__name__.lower() and "429" not in text and "rate limit" not in text.lower():
+        return 0.0
+    import datetime
+    import re
+
+    m = re.search(r"resets at:\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*UTC", text)
+    if m:
+        try:
+            target = datetime.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.timezone.utc)
+            delta = (target - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+            if delta > 0:
+                return min(delta + 1.0, 45.0)
+        except Exception:
+            pass
+    return 10.0
+
+
+def _invoke_rate_limited(model: Any, messages: list[Any]) -> Any:
+    """非流式补发也要扛并行配额：槽被上一条掐断的流占着时，等过重置点再试最后一次，不打无限循环。"""
+
+    try:
+        return model.invoke(messages)
+    except Exception as e:
+        wait = _rate_limit_wait_seconds(e)
+        if wait <= 0:
+            raise
+        logger.warning("非流式补发仍撞限流，等 %s 秒后最后试一次：%s", int(wait), str(e)[:160])
+        time.sleep(wait)
+        return model.invoke(messages)
+
+
 def _stream_reply(model: Any, messages: list[Any], on_delta: DeltaSink | None, should_stop: ShouldStop | None = None, deadline_at: float | None = None) -> tuple[Any, str]:
     """流式收一轮回复：逐段吐正文，累加后由 AIMessageChunk 合并出 tool_calls。
     
@@ -160,26 +199,66 @@ def _stream_reply(model: Any, messages: list[Any], on_delta: DeltaSink | None, s
     """
     
     resp: Any = None
-    stream = model.stream(messages)
+
+    def _consume() -> tuple[Any, str]:
+        """执行_consume相关逻辑。"""
+
+        nonlocal resp
+        stream = model.stream(messages)
+        try:
+            for chunk in stream:
+                text = _chunk_text(chunk)
+                if text and on_delta is not None:
+                    on_delta(text)
+                resp = chunk if resp is None else resp + chunk
+                if should_stop is not None and should_stop():
+                    return resp, "user_stop"
+                if deadline_at is not None and time.monotonic() >= deadline_at:
+                    return resp, "phase_timeout"
+        finally:
+            close = getattr(stream, "close", None)
+            if callable(close):
+                # 底层 HTTP 流被掐断时 close 自己会抛，不能让收口动作再把异常顶回 GUI
+                try:
+                    close()
+                except Exception:
+                    pass
+        return resp, ""
+
+    def _via_invoke() -> Any:
+        """执行_via_invoke相关逻辑。"""
+
+        nonlocal resp
+        resp = _invoke_rate_limited(model, messages)
+        text = _chunk_text(resp)
+        if text and on_delta is not None:
+            on_delta(text)
+        return resp
+
     try:
-        for chunk in stream:
-            text = _chunk_text(chunk)
-            if text and on_delta is not None:
-                on_delta(text)
-            resp = chunk if resp is None else resp + chunk
-            if should_stop is not None and should_stop():
-                return resp, "user_stop"
-            if deadline_at is not None and time.monotonic() >= deadline_at:
-                return resp, "phase_timeout"
-    finally:
-        close = getattr(stream, "close", None)
-        if callable(close):
-            # 底层 HTTP 流被掐断时 close 自己会抛，不能让收口动作再把异常顶回 GUI
-            try:
-                close()
-            except Exception:
-                pass
-    return resp, ""
+        return _consume()
+    except json.JSONDecodeError as e:
+        # 实测网关（openai 兼容流式）在排队/限流时吐非标准 SSE 帧——空 data 行与 `: keepalive` 注释——
+        # openai SDK 的流解析器对空 payload 直接 json.loads("") 抛 JSONDecodeError，0.1s 即掐断整轮。
+        # 只要一个 chunk 都没收到，就安全地退回非流式 invoke 重发一次：只丢逐字流式显示，
+        # 不会重复任何工具副作用（此时还没有半截回答落地）。已经吐过字则不许重发，原样抛出。
+        if resp is not None:
+            raise
+        logger.warning("流式帧解析失败，改用非流式重发一次：%s", str(e)[:200])
+        return _via_invoke(), ""
+    except Exception as e:
+        # 实测网关按 API key 限「并行请求数」（max_parallel_requests=1）：上一条流被掐断后生成侧仍占着槽，
+        # 本轮排队到被拒（429），报文里带 "Limit resets at"。等过重置点重发一次是本配额下唯一正确的客户端行为。
+        wait = _rate_limit_wait_seconds(e)
+        if resp is not None or wait <= 0:
+            raise
+        if should_stop is not None and should_stop():
+            raise
+        if deadline_at is not None and time.monotonic() + wait >= deadline_at:
+            raise
+        logger.warning("撞上网关并行请求限流，等 %s 秒后改非流式重发一次：%s", int(wait), str(e)[:200])
+        time.sleep(wait)
+        return _via_invoke(), ""
 
 
 def format_tool_error(name: str, tool: BaseTool | None, exc: Exception) -> dict[str, Any] | None:
@@ -315,8 +394,10 @@ def run_tool_calling_chat(
     
     model = create_llm(cfg).bind_tools(tools)
     tool_by_name = _tool_map(tools)
+    # 客户默认不带排障那条规则（data/request_id），开发者模式下才原样带上
+    system_prompt = build_system_prompt(bool(getattr(cfg, "developer_mode", False)))
 
-    messages: list[Any] = [SystemMessage(SYSTEM_PROMPT)]
+    messages: list[Any] = [SystemMessage(system_prompt)]
     if str(system_prompt_extra or "").strip():
         messages.append(SystemMessage(system_prompt_extra))
     if history:
@@ -419,7 +500,7 @@ def run_tool_calling_chat(
             # 一条 System + 一条 Human（指令与数据合一）：段请求里没有 assistant 发起的
             # tool_call，所以绝不能塞孤立的 ToolMessage（服务端不认，模型就看不到数据）
             seg_messages = [
-                SystemMessage(SYSTEM_PROMPT),
+                SystemMessage(system_prompt),
                 HumanMessage(map_prompt(user_input, index=i, total_chunks=len(chunks),
                                         chunk_items=len(chunk), all_items=len(items),
                                         chunk_json=seg)),

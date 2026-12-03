@@ -2,7 +2,7 @@
 <ApplicationPackage SchemaVersion="1.0" AutodeskProduct="AutoCAD" Name="CadMcpPlugin" Description="CAD MCP Plugin" AppVersion="1.0.0" ProductCode="{7E4B37A4-3E57-4D29-9B33-ED6ACB913514}">
   <CompanyDetails Name="CAD_MCP" />
   <Components>
-    <RuntimeRequirements OS="Win64" Platform="AutoCAD" SeriesMin="R19.0" SeriesMax="R19.0" />
+    <RuntimeRequirements OS="Win64" Platform="AutoCAD" SeriesMin="R19.0" SeriesMax="R19.1" />
     <ComponentEntry AppName="CadMcpPlugin" ModuleName="./Contents/CadMcpPlugin.dll" LoadOnAutoCADStartup="True" LoadOnCommandInvocation="False">
       <Commands />
     </ComponentEntry>

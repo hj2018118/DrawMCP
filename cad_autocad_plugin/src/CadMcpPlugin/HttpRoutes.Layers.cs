@@ -1,6 +1,5 @@
 using System;
 using System.Net;
-using System.Threading.Tasks;
 
 namespace CadMcpPlugin
 {
@@ -9,12 +8,12 @@ namespace CadMcpPlugin
 /// </summary>
 public sealed partial class HttpServer
 {
-    private async Task<bool> TryHandleLayers(HttpListenerContext ctx, string method, string path)
+    private bool TryHandleLayers(HttpListenerContext ctx, string method, string path)
     {
         if (method == "GET" && string.Equals(path, "/layers", StringComparison.OrdinalIgnoreCase))
         {
-            var data = await WorkQueue.Enqueue(() => CadOps.ListLayers()).ConfigureAwait(false);
-            await WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false)).ConfigureAwait(false);
+            var data = WorkQueue.Enqueue(() => CadOps.ListLayers());
+            WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false));
             return true;
         }
 
@@ -31,17 +30,17 @@ public sealed partial class HttpServer
             var linetype = body.ContainsKey("linetype") ? Convert.ToString(body["linetype"]) : null;
             if (string.Equals(op, "create", StringComparison.OrdinalIgnoreCase))
             {
-                var data = await WorkQueue.Enqueue(() => CadOps.CreateLayer(name, colorAci, linetype)).ConfigureAwait(false);
-                await WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false)).ConfigureAwait(false);
+                var data = WorkQueue.Enqueue(() => CadOps.CreateLayer(name, colorAci, linetype));
+                WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false));
                 return true;
             }
             if (string.Equals(op, "set_props", StringComparison.OrdinalIgnoreCase))
             {
-                var data = await WorkQueue.Enqueue(() => CadOps.SetLayerProps(name, colorAci, linetype)).ConfigureAwait(false);
-                await WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false)).ConfigureAwait(false);
+                var data = WorkQueue.Enqueue(() => CadOps.SetLayerProps(name, colorAci, linetype));
+                WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false));
                 return true;
             }
-            await WriteJson(ctx, 400, JsonUtil.Obj("ok", false, "error", "unsupported op")).ConfigureAwait(false);
+            WriteJson(ctx, 400, JsonUtil.Obj("ok", false, "error", "unsupported op"));
             return true;
         }
 
@@ -49,8 +48,8 @@ public sealed partial class HttpServer
         {
             var body = JsonUtil.ReadObject(ctx.Request.InputStream);
             var name = body.ContainsKey("name") ? Convert.ToString(body["name"]) : null;
-            var data = await WorkQueue.Enqueue(() => CadOps.SetCurrentLayer(name)).ConfigureAwait(false);
-            await WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false)).ConfigureAwait(false);
+            var data = WorkQueue.Enqueue(() => CadOps.SetCurrentLayer(name));
+            WriteJson(ctx, 200, data ?? JsonUtil.Obj("ok", false));
             return true;
         }
 

@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -24,8 +26,140 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from cad_chat_desktop.config import AppConfig, resolve_endpoint
+from cad_chat_desktop.config import (
+    AppConfig,
+    THINKING_MODES,
+    normalize_model_entry,
+    resolve_endpoint,
+    split_effort_options,
+)
 from cad_chat_desktop.mcp_client import McpHttpClient
+
+
+class ModelEditDialog(QDialog):
+    """子窗口：新增 / 编辑一条模型预设。
+
+    字段与「模型服务」一致再加名称；新增时用当前表单值做默认，编辑时回填预设值。
+    确定只把干净的一条交回父对话框写模型库，不直接碰主表单或运行配置。
+    """
+
+    def __init__(self, parent, entry: dict | None, seed: dict) -> None:
+        """初始化对象。entry=被编辑的预设（新增为 None），seed=新增时的默认参数。"""
+
+        super().__init__(parent)
+        self.setWindowTitle("编辑模型" if entry else "新增模型")
+        self.resize(560, 330)
+        src = dict(entry or seed or {})
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 14, 14, 12)
+        root.setSpacing(10)
+        form = QFormLayout()
+        form.setSpacing(8)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        root.addLayout(form)
+
+        self.ed_name = QLineEdit(str(src.get("name") or src.get("model") or ""))
+        self.ed_name.setPlaceholderText("给这套模型参数起的名字（对话右下就按它切换）")
+        self.ed_base_url = QLineEdit(str(src.get("base_url") or ""))
+        self.ed_api_key = QLineEdit(str(src.get("api_key") or ""))
+        self.ed_api_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.btn_key_toggle = QPushButton("显示")
+        self.btn_key_toggle.setCheckable(True)
+        key_row = QHBoxLayout()
+        key_row.setSpacing(8)
+        key_row.addWidget(self.ed_api_key, 1)
+        key_row.addWidget(self.btn_key_toggle)
+        key_wrap = QWidget()
+        key_wrap.setLayout(key_row)
+        self.ed_model = QLineEdit(str(src.get("model") or ""))
+        self.sp_temperature = QDoubleSpinBox()
+        self.sp_temperature.setRange(0.0, 2.0)
+        self.sp_temperature.setSingleStep(0.1)
+        self.sp_temperature.setDecimals(2)
+        try:
+            self.sp_temperature.setValue(float(src.get("temperature", 0.2)))
+        except (TypeError, ValueError):
+            pass
+        self.cb_thinking_mode = QComboBox()
+        self.cb_thinking_mode.addItem("Auto（跟随模型默认）", "auto")
+        self.cb_thinking_mode.addItem("思考（显式开启）", "on")
+        self.cb_thinking_mode.addItem("不思考（关闭，最快）", "off")
+        want_mode = str(src.get("thinking_mode") or "auto")
+        idx = self.cb_thinking_mode.findData(want_mode if want_mode in THINKING_MODES else "auto")
+        self.cb_thinking_mode.setCurrentIndex(max(idx, 0))
+        # 强度框回填整份选项（逗号分隔）：首个是默认生效值，其余在对话右下可切
+        opts = [str(o) for o in (src.get("thinking_effort_options") or []) if str(o).strip()]
+        eff = str(src.get("thinking_effort") or "").strip()
+        if eff and eff not in opts:
+            opts = [eff] + opts
+        self.ed_effort = QLineEdit(",".join(opts))
+        self.ed_effort.setPlaceholderText("留空 = 不发；多个用逗号分隔（如 low,high），首个为默认")
+
+        form.addRow("名称", self.ed_name)
+        form.addRow("服务地址 Base URL", self.ed_base_url)
+        form.addRow("API Key", key_wrap)
+        form.addRow("模型 id", self.ed_model)
+        form.addRow("Temperature", self.sp_temperature)
+        form.addRow("Thinking Mode", self.cb_thinking_mode)
+        form.addRow("思考强度（可多个）", self.ed_effort)
+
+        self.lbl_err = QLabel("")
+        self.lbl_err.setObjectName("SettingsMsg")
+        self.lbl_err.setWordWrap(True)
+        self.lbl_err.setStyleSheet("color:#b42318;")
+        root.addWidget(self.lbl_err)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        self.btn_cancel = QPushButton("取消")
+        self.btn_ok = QPushButton("保存")
+        self.btn_ok.setObjectName("BtnSend")
+        btns.addWidget(self.btn_cancel)
+        btns.addWidget(self.btn_ok)
+        root.addLayout(btns)
+        self.btn_cancel.clicked.connect(self.reject)
+        self.btn_ok.clicked.connect(self._on_ok)
+        self.btn_key_toggle.toggled.connect(self._on_toggle_key)
+        self.cb_thinking_mode.currentIndexChanged.connect(
+            lambda: self.ed_effort.setEnabled(self.cb_thinking_mode.currentData() != "off")
+        )
+        self.ed_effort.setEnabled(self.cb_thinking_mode.currentData() != "off")
+
+    def _on_toggle_key(self, shown: bool) -> None:
+        """执行_on_toggle_key相关逻辑。"""
+
+        self.ed_api_key.setEchoMode(QLineEdit.EchoMode.Normal if shown else QLineEdit.EchoMode.Password)
+        self.btn_key_toggle.setText("隐藏" if shown else "显示")
+
+    def values(self) -> dict | None:
+        """把表单洗成一条干净预设（含思考强度选项列表）；由 normalize_model_entry 统一规则。"""
+
+        return normalize_model_entry({
+            "name": self.ed_name.text(),
+            "base_url": self.ed_base_url.text(),
+            "api_key": self.ed_api_key.text(),
+            "model": self.ed_model.text(),
+            "temperature": self.sp_temperature.value(),
+            "thinking_mode": self.cb_thinking_mode.currentData(),
+            "thinking_effort": self.ed_effort.text(),
+        })
+
+    def _on_ok(self) -> None:
+        """必填与格式先在这里挡住，别让脏预设进模型库。"""
+
+        if not self.ed_name.text().strip():
+            self.lbl_err.setText("名称不能为空")
+            return
+        base_url = self.ed_base_url.text().strip()
+        if not base_url.startswith(("http://", "https://")):
+            self.lbl_err.setText("服务地址必须以 http:// 或 https:// 开头")
+            return
+        if not self.ed_model.text().strip():
+            self.lbl_err.setText("模型 id 不能为空")
+            return
+        self.accept()
 
 
 class _ProbeWorker(QThread):
@@ -76,6 +210,15 @@ class SettingsDialog(QDialog):
         self.resize(660, 620)
         self._cfg = cfg
         self._probe: _ProbeWorker | None = None
+        # 开发者模式：默认 False=客户界面，执行规模/协同超时这些带内部术语的段不显示，
+        # 端点与探测控件也不摆出来。控件照旧建出来（_draft 还要读它们），只是不进布局/不显示。
+        self._dev = bool(getattr(cfg, "developer_mode", False))
+        # 客户界面里不进表单的控件（三行端点、探测按钮）要留着引用：宿主被 Python 回收时
+        # 它们也一起没了，而 _draft / _refresh_urls / _probe_* 照旧要读写这些控件
+        self._dev_only_widgets: list[QWidget] = []
+        # 模型库的编辑副本：列表里增删改都动这份，点「保存」才写回配置
+        self._model_entries: list[dict[str, Any]] = [dict(e) for e in (getattr(cfg, "llm_models", None) or [])]
+        self._active_model_name = str(getattr(cfg, "llm_active_model", "") or "")
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 14, 14, 12)
@@ -181,6 +324,37 @@ class SettingsDialog(QDialog):
         svc.addRow("", self.lbl_models)
         svc.addRow("Temperature", self.sp_temperature)
 
+        # thinking 档位：固定的只有「思考/不思考」；强度各模型认的值不一样，不做下拉，
+        # 留一个人工填写的输入框（空=不发）。实测 thinking 是一轮耗时的主因
+        # （builder 单步 65–90s，关掉后 0.6–13s），所以放模型配置里给选。
+        self.cb_thinking_mode = QComboBox()
+        self.cb_thinking_mode.addItem("Auto（跟随模型默认）", "auto")
+        self.cb_thinking_mode.addItem("思考（显式开启）", "on")
+        self.cb_thinking_mode.addItem("不思考（关闭，最快）", "off")
+        want_mode = str(getattr(self._cfg, "llm_thinking_mode", "auto") or "auto")
+        idx = self.cb_thinking_mode.findData(want_mode if want_mode in THINKING_MODES else "auto")
+        self.cb_thinking_mode.setCurrentIndex(max(idx, 0))
+
+        # 强度框展示整份选项（逗号分隔）：顶层 llm_thinking_effort 只是其中生效的那个
+        _cur_opts = [str(o) for o in (getattr(self._cfg, "llm_thinking_effort_options", None) or []) if str(o).strip()]
+        _cur_eff = str(getattr(self._cfg, "llm_thinking_effort", "") or "").strip()
+        if _cur_eff and _cur_eff not in _cur_opts:
+            _cur_opts = [_cur_eff] + _cur_opts
+        self.ed_thinking_effort = QLineEdit(",".join(_cur_opts))
+        self.ed_thinking_effort.setPlaceholderText("留空 = 不发；可填多个用逗号分隔（如 low,high），首个为默认，其余在对话右下可切")
+        self.ed_thinking_effort.setEnabled(self.cb_thinking_mode.currentData() != "off")
+
+        thinking_hint = self._note(
+            "本机实测：thinking 是一轮耗时的主因（执行阶段单步开着思考 65–90 秒，关掉后 0.6–13 秒）。\n"
+            "「不思考」走网关实测唯一认的 thinking.type=disabled；服务不认这些参数时不会报错，只是照旧。\n"
+            "思考强度各模型认的值不一样（low/medium/high 或别的写法），所以不预设选项，人工填什么就发什么；\n"
+            "强度实测只能降约三成，介于思考与不思考之间；选了「不思考」时强度框停用，不参与发参。\n"
+            "关掉思考后模型选工具会更保守（先查状态再动手），复杂图若变笨可切回 Auto 或填个强度。"
+        )
+        svc.addRow("Thinking Mode", self.cb_thinking_mode)
+        svc.addRow("思考强度", self.ed_thinking_effort)
+        svc.addRow("", thinking_hint)
+
         # 上下文预算：0=不限（默认）。它只管"发给模型的这份消息列表少带一点"，
         # 服务端的真实窗口不在这里改，界面不许把它说成设置了窗口。
         ctx_box, ctx = self._section("上下文预算")
@@ -221,12 +395,17 @@ class SettingsDialog(QDialog):
         caps.addRow("执行工具调用上限", self.sp_builder_calls)
         caps.addRow("单次取数上限（条）", self.sp_read_limit)
         caps.addRow("", caps_hint)
+        # 这一段整页都是内部口径（回合数、CAD 队列超时、deadline_expired）：客户界面整段不显示。
+        # 控件仍然建出来并由 _draft 原样带回去，保存不会把已配好的值打回默认
+        caps_box.setVisible(self._dev)
 
         # 协同与时限：命中技能要不要拆三阶段、每阶段最多允许跑多久
         sync_box, sync = self._section("协同模式与超时")
         self.cb_agent_mode = QComboBox()
         self.cb_agent_mode.addItem("随技能自动三阶段（规划/执行/复核）", "phases")
-        self.cb_agent_mode.addItem("单回路（一次对话内直接调工具，今天的老行为）", "off")
+        # 「今天的老行为」是开发侧的对照说法，客户界面上只留功能描述
+        self.cb_agent_mode.addItem("单回路（一次对话内直接调工具）" if not self._dev
+                                   else "单回路（一次对话内直接调工具，今天的老行为）", "off")
         want_mode = str(self._cfg.agent_mode or "phases")
         idx = self.cb_agent_mode.findData(want_mode)
         self.cb_agent_mode.setCurrentIndex(idx if idx >= 0 else 0)
@@ -257,12 +436,185 @@ class SettingsDialog(QDialog):
         sync.addRow("复核阶段上限", self.sp_reviewer_deadline)
         sync.addRow("整轮上限", self.sp_turn_deadline)
         sync.addRow("", time_hint)
+        # 三阶段/墙钟/读空闲超时同属调参与排障口径：客户界面整段不显示，值仍由 _draft 原样带回
+        sync_box.setVisible(self._dev)
 
         self.btn_probe_models.clicked.connect(lambda: self._probe_start("models"))
         self.btn_key_toggle.toggled.connect(self._on_toggle_key)
         self.ed_llm_base_url.editingFinished.connect(self._refresh_urls)
         self.ed_llm_api_key.editingFinished.connect(self._refresh_urls)
-        return self._page(svc_box, ctx_box, caps_box, sync_box)
+        self.cb_thinking_mode.currentIndexChanged.connect(
+            lambda: self.ed_thinking_effort.setEnabled(self.cb_thinking_mode.currentData() != "off")
+        )
+
+        # 已存模型：多条模型预设存在这里，对话输入区右下的下拉切换的就是这份列表。
+        # 增改都在子窗口（ModelEditDialog）里做，不再借「模型服务」表单当编辑器。
+        lib_box, lib = self._section("已存模型（对话右下可切换）")
+        self.lst_models = QListWidget()
+        self.lst_models.setMaximumHeight(140)
+        self.btn_model_add = QPushButton("新增模型…")
+        self.btn_model_edit = QPushButton("编辑所选…")
+        self.btn_model_delete = QPushButton("删除")
+        self.btn_model_use = QPushButton("使用此模型")
+        lib_btns = QHBoxLayout()
+        lib_btns.setSpacing(8)
+        lib_btns.addWidget(self.btn_model_add)
+        lib_btns.addWidget(self.btn_model_edit)
+        lib_btns.addWidget(self.btn_model_delete)
+        lib_btns.addStretch(1)
+        lib_btns.addWidget(self.btn_model_use)
+        lib_btns_wrap = QWidget()
+        lib_btns_wrap.setLayout(lib_btns)
+        lib.addRow("模型列表", self.lst_models)
+        lib.addRow("", lib_btns_wrap)
+        lib.addRow("", self._note(
+            "每条都是一套完整预设（服务地址 / Key / 模型 id / 温度 / thinking 档位与强度），新增和编辑都在子窗口里做。\n"
+            "「使用此模型」把它的参数填进下面的表单，保存后它就是当前模型；对话右下也能随时切。\n"
+            "改了下面「模型服务」的参数并保存时，当前激活那条预设会自动同步更新，对话右下的思考强度选项也跟着变。"
+        ))
+        self._refresh_model_list()
+        self.btn_model_add.clicked.connect(self._add_model)
+        self.btn_model_edit.clicked.connect(self._edit_selected_model)
+        self.btn_model_delete.clicked.connect(self._delete_selected_model)
+        self.btn_model_use.clicked.connect(self._use_selected_model)
+
+        return self._page(lib_box, svc_box, ctx_box, caps_box, sync_box)
+
+    # ---------- 已存模型列表 ----------
+    def _refresh_model_list(self, select_name: str = "") -> None:
+        """按 self._model_entries 重建列表；激活那条打 ✓。"""
+
+        self.lst_models.blockSignals(True)
+        self.lst_models.clear()
+        for entry in self._model_entries:
+            name = str(entry.get("name") or "")
+            mark = "✓ " if name == self._active_model_name else ""
+            item = QListWidgetItem(f"{mark}{name}  ·  {entry.get('model') or '（无模型 id）'}")
+            item.setData(Qt.ItemDataRole.UserRole, name)
+            self.lst_models.addItem(item)
+            if name == select_name:
+                self.lst_models.setCurrentRow(self.lst_models.count() - 1)
+        self.lst_models.blockSignals(False)
+
+    def _selected_model_name(self) -> str:
+        """执行_model相关逻辑。"""
+
+        item = self.lst_models.currentItem()
+        return str(item.data(Qt.ItemDataRole.UserRole) or "") if item else ""
+
+    def _form_model_values(self) -> dict[str, Any]:
+        """把「模型服务」表单当前的六项读成一条预设。"""
+
+        effort_opts = split_effort_options(self.ed_thinking_effort.text())
+        return {
+            "name": "",
+            "base_url": self.ed_llm_base_url.text().strip(),
+            "api_key": self.ed_llm_api_key.text().strip(),
+            "model": self.cb_model.currentText().strip(),
+            "temperature": float(self.sp_temperature.value()),
+            "thinking_mode": str(self.cb_thinking_mode.currentData() or "auto"),
+            # 预设里存整份选项列表；生效值是首个（对话右下可切到其余）
+            "thinking_effort": effort_opts[0] if effort_opts else "",
+            "thinking_effort_options": effort_opts,
+        }
+
+    def _load_entry_into_form(self, entry: dict[str, Any]) -> None:
+        """把一条预设填进「模型服务」表单：选中列表某条时先看一眼它配的是什么。"""
+
+        self.ed_llm_base_url.setText(str(entry.get("base_url") or ""))
+        self.ed_llm_api_key.setText(str(entry.get("api_key") or ""))
+        self.cb_model.setCurrentText(str(entry.get("model") or ""))
+        try:
+            self.sp_temperature.setValue(float(entry.get("temperature", 0.2)))
+        except (TypeError, ValueError):
+            pass
+        mode = str(entry.get("thinking_mode") or "auto")
+        idx = self.cb_thinking_mode.findData(mode if mode in THINKING_MODES else "auto")
+        self.cb_thinking_mode.setCurrentIndex(max(idx, 0))
+        # 表单里回填整份选项（逗号分隔）；老预设只有单值时原样显示
+        opts = [str(o) for o in (entry.get("thinking_effort_options") or []) if str(o).strip()]
+        eff = str(entry.get("thinking_effort") or "").strip()
+        if eff and eff not in opts:
+            opts = [eff] + opts
+        self.ed_thinking_effort.setText(",".join(opts))
+        self.ed_thinking_effort.setEnabled(self.cb_thinking_mode.currentData() != "off")
+
+    def _add_model(self) -> None:
+        """新增预设：字段在子窗口里填，默认值取「模型服务」当前表单。"""
+
+        dlg = ModelEditDialog(self, None, self._form_model_values())
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        entry = dlg.values()
+        if entry is None:
+            return
+        name = entry["name"]
+        if any(str(e.get("name") or "") == name for e in self._model_entries):
+            self.lbl_msg.setText(f"已有一条叫「{name}」的模型，换个名字，或选中它点「编辑所选」")
+            self.lbl_msg.setStyleSheet("color:#b42318;")
+            return
+        self._model_entries.append(entry)
+        self._refresh_model_list(select_name=name)
+        self.lbl_msg.setText(f"已新增模型「{name}」，点「保存」写入配置")
+        self.lbl_msg.setStyleSheet("color:#15803d;")
+
+    def _edit_selected_model(self) -> None:
+        """编辑所选：整条参数在子窗口里改；改名会跟着换激活名；改的正是激活那条时表单同步刷新。"""
+
+        name = self._selected_model_name()
+        idx = next((i for i, e in enumerate(self._model_entries) if str(e.get("name") or "") == name), -1)
+        if idx < 0:
+            self.lbl_msg.setText("先在列表里选中要编辑的模型")
+            self.lbl_msg.setStyleSheet("color:#b42318;")
+            return
+        dlg = ModelEditDialog(self, self._model_entries[idx], {})
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        new = dlg.values()
+        if new is None:
+            return
+        new_name = new["name"]
+        if new_name != name and any(str(e.get("name") or "") == new_name for e in self._model_entries):
+            self.lbl_msg.setText(f"已有一条叫「{new_name}」的模型，换个名字")
+            self.lbl_msg.setStyleSheet("color:#b42318;")
+            return
+        self._model_entries[idx] = new
+        if self._active_model_name == name:
+            self._active_model_name = new_name
+            self._load_entry_into_form(new)
+        self._refresh_model_list(select_name=new_name)
+        self.lbl_msg.setText(f"已修改模型「{new_name}」，点「保存」写入配置")
+        self.lbl_msg.setStyleSheet("color:#15803d;")
+
+    def _delete_selected_model(self) -> None:
+        """删预设；删的正是当前激活那条时把激活名清掉（顶层标量仍保留，不会把运行配置掏空）。"""
+
+        name = self._selected_model_name()
+        if not name:
+            self.lbl_msg.setText("先在列表里选中要删除的模型")
+            self.lbl_msg.setStyleSheet("color:#b42318;")
+            return
+        self._model_entries = [e for e in self._model_entries if str(e.get("name") or "") != name]
+        if name == self._active_model_name:
+            self._active_model_name = ""
+        self._refresh_model_list()
+        self.lbl_msg.setText(f"已删除模型「{name}」（当前使用的参数不受影响）")
+        self.lbl_msg.setStyleSheet("color:#15803d;")
+
+    def _use_selected_model(self) -> None:
+        """把所选预设标为当前模型并把参数填进表单；真正生效在点「保存」之后。"""
+
+        name = self._selected_model_name()
+        entry = next((e for e in self._model_entries if str(e.get("name") or "") == name), None)
+        if entry is None:
+            self.lbl_msg.setText("先在列表里选中要使用的模型")
+            self.lbl_msg.setStyleSheet("color:#b42318;")
+            return
+        self._active_model_name = name
+        self._load_entry_into_form(entry)
+        self._refresh_model_list(select_name=name)
+        self.lbl_msg.setText(f"当前模型已选「{name}」，点「保存」后生效")
+        self.lbl_msg.setStyleSheet("color:#15803d;")
 
     def _on_toggle_key(self, shown: bool) -> None:
         """执行_on_toggle_key相关逻辑。"""
@@ -273,7 +625,7 @@ class SettingsDialog(QDialog):
     def _tab_conn(self) -> QWidget:
         """CAD 连接页：后端档位与三个 MCP 端点。"""
 
-        box, form = self._section("MCP 端点")
+        box, form = self._section("MCP 端点" if self._dev else "CAD 连接")
         self.cb_mcp_profile = QComboBox()
         self.cb_mcp_profile.addItem("AutoCAD", "autocad")
         self.cb_mcp_profile.addItem("中望CAD", "zwcad")
@@ -294,13 +646,20 @@ class SettingsDialog(QDialog):
         mcp_row.addWidget(self.lbl_mcp, 1)
         probe_wrap = QWidget()
         probe_wrap.setLayout(mcp_row)
+        if not self._dev:
+            self._dev_only_widgets.append(probe_wrap)
 
         form.addRow("当前后端", self.cb_mcp_profile)
-        form.addRow("MCP（AutoCAD）", self.ed_mcp_autocad)
-        form.addRow("MCP（中望CAD）", self.ed_mcp_zwcad)
-        form.addRow("MCP（FreeCAD）", self.ed_mcp_freecad)
-        form.addRow("探测", probe_wrap)
-        form.addRow("", self._note("三行端点各存各的，切换「当前后端」只改变哪一行生效，不会把另外两行清空。"))
+        if self._dev:
+            # 原始端点与「测试连接 / 将探测：…」是开发/自检入口；客户只选后端档位。
+            # 端点控件照样创建（_draft 与 _refresh_urls 还要读写），只是不进这个表单
+            form.addRow("MCP（AutoCAD）", self.ed_mcp_autocad)
+            form.addRow("MCP（中望CAD）", self.ed_mcp_zwcad)
+            form.addRow("MCP（FreeCAD）", self.ed_mcp_freecad)
+            form.addRow("探测", probe_wrap)
+            form.addRow("", self._note("三行端点各存各的，切换「当前后端」只改变哪一行生效，不会把另外两行清空。"))
+        else:
+            form.addRow("", self._note("选「当前后端」就会连到对应的 CAD；连接地址由程序自动配好，不需要手填。"))
 
         self.btn_probe_mcp.clicked.connect(lambda: self._probe_start("mcp"))
         self.cb_mcp_profile.currentIndexChanged.connect(self._refresh_urls)
@@ -364,6 +723,23 @@ class SettingsDialog(QDialog):
         zwcad_url = self.ed_mcp_zwcad.text().strip()
         freecad_url = self.ed_mcp_freecad.text().strip()
         active = resolve_endpoint(profile, autocad_url, zwcad_url, freecad_url)
+        # 思考强度：表单里是整份选项；生效值优先保住当前正在用的那个（右下下拉切出来的），
+        # 它已被用户从选项里删掉时才回退到首个
+        effort_opts = split_effort_options(self.ed_thinking_effort.text())
+        cur_effort = str(self._cfg.llm_thinking_effort or "").strip()
+        effort = cur_effort if cur_effort in effort_opts else (effort_opts[0] if effort_opts else "")
+        # 模型库：用户在「模型服务」里改的参数保存时同步进当前激活那条预设，
+        # 两边不一致就是「设置了但右下不跟着变」的根源
+        draft_models = [dict(e) for e in self._model_entries]
+        if self._active_model_name:
+            seed = self._form_model_values()
+            seed["name"] = self._active_model_name
+            for i, e in enumerate(draft_models):
+                if str(e.get("name") or "") == self._active_model_name:
+                    merged = dict(e)
+                    merged.update(seed)
+                    draft_models[i] = merged
+                    break
         return AppConfig(
             llm_provider=self._cfg.llm_provider,
             llm_base_url=self.ed_llm_base_url.text().strip(),
@@ -390,6 +766,15 @@ class SettingsDialog(QDialog):
             builder_max_iters=int(self.sp_builder_iters.value()),
             builder_max_tool_calls=int(self.sp_builder_calls.value()),
             read_limit_default=int(self.sp_read_limit.value()),
+            llm_thinking_mode=str(self.cb_thinking_mode.currentData() or "auto"),
+            # 顶层生效值是单值；整份选项另存 llm_thinking_effort_options，右下下拉与发参各取所需
+            llm_thinking_effort=effort,
+            llm_thinking_effort_options=effort_opts,
+            # 模型库与激活名必须一起带上：漏了任何一次保存都会把用户存的模型清掉
+            llm_models=draft_models,
+            llm_active_model=self._active_model_name,
+            # 开发模式界面上没有控件，但保存时必须原样带回去，否则一点保存就把它关掉了
+            developer_mode=bool(getattr(self._cfg, "developer_mode", False)),
         )
 
     def _on_save(self) -> None:
