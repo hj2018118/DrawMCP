@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import os
 import sys
 import uuid
 from contextlib import asynccontextmanager
@@ -172,10 +174,20 @@ async def refresh_capabilities(*, source: str = "startup") -> dict[str, Any]:
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
-    """启动时向后端取一次能力，据此收窄 tools/list。"""
+    """向后端取一次能力只用于收窄 tools/list，绝不能挡住端口绑定。
 
-    await refresh_capabilities()
-    yield
+    uvicorn 要等 lifespan startup 跑完才开始监听端口；这里若直接 await 一次到 CAD 插件的
+    /health，插件没起来/应答慢时 9100 迟迟不监听，桌面端在启动器 sleep 之后就连不上，
+    直接抛 ConnectError [WinError 10061]（连接被拒绝）。所以放到后台任务里：先让端口监听，
+    能力稍后再补；取不到仍走 refresh_capabilities 里的「保留上一次工具过滤」分支。
+    """
+
+    task = asyncio.create_task(refresh_capabilities())
+    try:
+        yield
+    finally:
+        if not task.done():
+            task.cancel()
 
 
 app = FastAPI(title="CAD MCP Server", version="0.1.0", lifespan=_lifespan)
@@ -749,11 +761,33 @@ def run() -> None:
     import copy
     from uvicorn.config import LOGGING_CONFIG
 
+    # 运行期日志落盘：启动器直接隐藏窗口跑服务端（不经 cmd 的 stdout 重定向），
+    # 否则 uvicorn 与应用日志无处可去、排障全瞎。写到 DrawMCP\logs\server.log。
+    try:
+        log_dir = Path(os.environ.get("CAD_LOG_DIR") or (Path(__file__).resolve().parent.parent / "logs"))
+        log_dir.mkdir(parents=True, exist_ok=True)
+        logfile = str(log_dir / "server.log")
+        # PID 文件：桌面端退出时按它收回本服务进程（隐藏窗口进程没人收就是孤儿，
+        # 下次安装/升级文件被占、端口还被旧档的服务占着）。按端口分文件：
+        # 换过 CAD 档位先后起过几个服务，退出时也能一次收齐。
+        (log_dir / f"server-{settings.port}.pid").write_text(str(os.getpid()), encoding="utf-8")
+    except Exception:
+        logfile = "server.log"
+
     log_config = copy.deepcopy(LOGGING_CONFIG)
     if isinstance(log_config.get("handlers"), dict):
-        if isinstance(log_config["handlers"].get("default"), dict):
-            log_config["handlers"]["default"]["stream"] = "ext://sys.stdout"
-        if isinstance(log_config["handlers"].get("access"), dict):
-            log_config["handlers"]["access"]["stream"] = "ext://sys.stdout"
+        for name in ("default", "access"):
+            h = log_config["handlers"].get(name)
+            if isinstance(h, dict):
+                h.pop("stream", None)
+                h["class"] = "logging.FileHandler"
+                h["filename"] = logfile
+                h["encoding"] = "utf-8"
+
+    # 应用自己的 logger（cad_mcp.server）不在 uvicorn 配置里，补一个同文件 handler，
+    # 否则 capabilities 失败这类 WARNING 会被丢掉。
+    file_handler = logging.FileHandler(logfile, encoding="utf-8")
+    file_handler.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+    logging.getLogger().addHandler(file_handler)
 
     uvicorn.run(app, host=settings.host, port=settings.port, log_config=log_config)

@@ -1146,6 +1146,8 @@ class App:
         self._refresh_model_pickers()
         self.update_status(f"已切换模型：{name}（{self.cfg.llm_model}）")
         self.win.append_log(f"已切换到模型「{name}」：{self.cfg.llm_model} @ {self.cfg.llm_base_url}")
+        # 换了模型必须重查健康：LLM 状态胶囊只由健康检查驱动，不重查就停在旧模型的颜色上
+        self.check_health()
 
     def on_thinking_mode_changed(self, mode: str) -> None:
         """对话右下切 thinking：auto/on/off 档位之外，"on:low" 表示切到设置里配过的某个强度。"""
@@ -1187,6 +1189,9 @@ class App:
         save_config(self._config_path, self.cfg)
         self._reset_mcp_client()
         self.refresh_tools()
+        # 换了 CAD 后端必须重查健康：MCP/CAD 状态胶囊只由健康检查驱动，
+        # 不重查就停在旧 CAD 的颜色上（与切模型后刷新状态同一套规则）
+        self.check_health()
 
     def _reset_mcp_client(self) -> None:
         """换端点后必须丢弃旧会话与旧工具，否则下一句话会打到上一个 CAD。"""
@@ -2155,10 +2160,73 @@ class App:
                 logger.error("回收线程失败 %s: %s", type(w).__name__, e)
         self._confirm_targets.clear()
 
+    def _stop_server_processes(self) -> None:
+        """退出时收回启动器拉起的 MCP 服务进程，不留孤儿。
+
+        服务进程是启动器（DrawMCP.vbs）用隐藏窗口拉起的子进程，桌面端不主动收的话：
+        退出后端口一直被占、下次安装/升级文件被占。服务启动时自写 PID（logs/server-<port>.pid），
+        这里读文件并校验进程镜像确在本安装根目录之下才终止，避免 PID 被复用后误杀无关进程。
+        """
+        
+        import ctypes
+        from ctypes import wintypes
+        try:
+            log_dir = Path(os.environ.get("CAD_LOG_DIR") or (Path(__file__).resolve().parent.parent / "logs"))
+            pids: list[int] = []
+            for f in sorted(log_dir.glob("server-*.pid")):
+                try:
+                    pids.append(int(f.read_text(encoding="utf-8").strip()))
+                except Exception:
+                    pass
+                try:
+                    f.unlink()
+                except Exception:
+                    pass
+            if not pids:
+                return
+            root = str(Path(sys.executable).resolve().parents[1])
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            # QUERY_LIMITED_INFORMATION | TERMINATE：校验镜像路径与终止都够用，不要全权
+            for pid in pids:
+                try:
+                    h = kernel32.OpenProcess(0x1001, False, pid)
+                    if not h:
+                        continue
+                    try:
+                        buf = ctypes.create_unicode_buffer(32768)
+                        size = wintypes.DWORD(len(buf))
+                        if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                            if str(Path(buf.value)).startswith(root):
+                                kernel32.TerminateProcess(h, 1)
+                                kernel32.WaitForSingleObject(h, 2000)
+                    finally:
+                        kernel32.CloseHandle(h)
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+
+def _set_windows_app_id() -> None:
+    """设置 Windows AppUserModelID，让任务栏/Alt+Tab 显示品牌图标而非 pythonw.exe 默认图标。"""
+
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        shell32 = ctypes.windll.shell32
+        # 与安装包快捷方式/开始菜单的 AppUserModelID 一致（DrawMCP）
+        hr = shell32.SetCurrentProcessExplicitAppUserModelID("DrawMCP")
+        if hr != 0:
+            logger.warning("SetCurrentProcessExplicitAppUserModelID failed: hr=0x%08x", hr & 0xFFFFFFFF)
+    except Exception as e:
+        logger.warning("set AppUserModelID failed: %s", e)
+
 
 def main() -> None:
     """执行main相关逻辑。"""
     
+    _set_windows_app_id()
     ok, msg = ensure_python_supported()
     app = QApplication([])
     app.setStyle("Fusion")
@@ -2173,6 +2241,8 @@ def main() -> None:
         return
     a = App()
     app.aboutToQuit.connect(a.quit_workers)
+    # 事件循环退出前收回 MCP 服务进程：只回收线程不够，隐藏窗口的服务进程会留成孤儿
+    app.aboutToQuit.connect(a._stop_server_processes)
     a.start()
     app.exec()
 

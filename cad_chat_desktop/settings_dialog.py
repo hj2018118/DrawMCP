@@ -31,16 +31,93 @@ from cad_chat_desktop.config import (
     THINKING_MODES,
     normalize_model_entry,
     resolve_endpoint,
-    split_effort_options,
 )
 from cad_chat_desktop.mcp_client import McpHttpClient
+
+
+class _ModelProbeWorker(QThread):
+    """在子线程里试连一条模型配置：先列模型再试一次最小对话补全。
+
+    安装包换环境后最常见的问题是模型配了却连不通（地址/Key/模型 id 错），
+    状态胶囊只在「检查状态」时才刷新，用户在编辑窗口里必须能当场试出来。
+    """
+
+    ok = Signal(int)
+    err = Signal(str)
+
+    def __init__(self, *, base_url: str, api_key: str, model: str) -> None:
+        """初始化对象。"""
+
+        super().__init__()
+        self.url = base_url
+        self.api_key = api_key
+        self.model = model
+
+    def run(self) -> None:
+        """执行run相关逻辑。"""
+
+        try:
+            import httpx
+        except Exception:
+            self.err.emit("httpx 不可用")
+            return
+        try:
+            url = self.url.rstrip("/")
+            headers: dict[str, str] = {}
+            if self.api_key:
+                headers["Authorization"] = f"Bearer {self.api_key}"
+            r = httpx.get(f"{url}/models", headers=headers, timeout=5.0)
+            r.raise_for_status()
+            obj = r.json()
+            data = obj.get("data") if isinstance(obj, dict) else None
+            ids = [str(m.get("id") or "") for m in data if isinstance(m, dict)] if isinstance(data, list) else []
+        except Exception as e:
+            self.err.emit(f"无法列出模型：{type(e).__name__}: {e}")
+            return
+        if self.model and self.model not in ids:
+            # 服务活着但这份配置里的模型 id 不存在，同样是连不通，得在这里说破
+            self.err.emit(f"服务可连，但没有模型「{self.model}」（可见：{', '.join(i for i in ids if i) or '无'}）")
+            return
+        self.ok.emit(len(ids))
+
+
+class _ChatProbeWorker(QThread):
+    """对 /models 通过后，再真发一条最小补全：有些网关列得出模型却生成不了。"""
+
+    ok = Signal()
+    err = Signal(str)
+
+    def __init__(self, *, base_url: str, api_key: str, model: str) -> None:
+        """初始化对象。"""
+
+        super().__init__()
+        self.url = base_url
+        self.api_key = api_key
+        self.model = model
+
+    def run(self) -> None:
+        """执行run相关逻辑。"""
+
+        import httpx
+
+        try:
+            url = self.url.rstrip("/")
+            headers: dict[str, str] = {"Content-Type": "application/json"}
+            if self.api_key:
+                headers["Authorization"] = f"Bearer {self.api_key}"
+            payload = {"model": self.model, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}
+            r = httpx.post(f"{url}/chat/completions", headers=headers, json=payload, timeout=15.0)
+            r.raise_for_status()
+            self.ok.emit()
+        except Exception as e:
+            self.err.emit(f"模型对话测试失败：{type(e).__name__}: {e}")
 
 
 class ModelEditDialog(QDialog):
     """子窗口：新增 / 编辑一条模型预设。
 
-    字段与「模型服务」一致再加名称；新增时用当前表单值做默认，编辑时回填预设值。
-    确定只把干净的一条交回父对话框写模型库，不直接碰主表单或运行配置。
+    字段与一条模型预设一致再加名称；新增时用当前激活模型的参数做默认，编辑时回填预设值。
+    确定只把干净的一条交回父对话框写模型库，不直接碰运行配置。
     """
 
     def __init__(self, parent, entry: dict | None, seed: dict) -> None:
@@ -111,6 +188,20 @@ class ModelEditDialog(QDialog):
         self.lbl_err.setStyleSheet("color:#b42318;")
         root.addWidget(self.lbl_err)
 
+        # 连接测试：填完当场试，别等保存后看状态胶囊猜。安装包换环境后
+        # 模型配了连不通是最常见的问题，必须有入口当场验证。
+        test_row = QHBoxLayout()
+        test_row.setSpacing(8)
+        self.btn_test = QPushButton("测试连接")
+        self.lbl_test = QLabel("")
+        self.lbl_test.setObjectName("PanelMeta")
+        self.lbl_test.setWordWrap(True)
+        test_row.addWidget(self.btn_test)
+        test_row.addWidget(self.lbl_test, 1)
+        test_wrap = QWidget()
+        test_wrap.setLayout(test_row)
+        root.addWidget(test_wrap)
+
         btns = QHBoxLayout()
         btns.addStretch(1)
         self.btn_cancel = QPushButton("取消")
@@ -122,6 +213,9 @@ class ModelEditDialog(QDialog):
         self.btn_cancel.clicked.connect(self.reject)
         self.btn_ok.clicked.connect(self._on_ok)
         self.btn_key_toggle.toggled.connect(self._on_toggle_key)
+        self.btn_test.clicked.connect(self._on_test)
+        self._probe_models: _ModelProbeWorker | None = None
+        self._probe_chat: _ChatProbeWorker | None = None
         self.cb_thinking_mode.currentIndexChanged.connect(
             lambda: self.ed_effort.setEnabled(self.cb_thinking_mode.currentData() != "off")
         )
@@ -132,6 +226,67 @@ class ModelEditDialog(QDialog):
 
         self.ed_api_key.setEchoMode(QLineEdit.EchoMode.Normal if shown else QLineEdit.EchoMode.Password)
         self.btn_key_toggle.setText("隐藏" if shown else "显示")
+
+    def _on_test(self) -> None:
+        """按表单当前值测连接：先列模型验地址与 Key，再发一条最小补全验模型 id。"""
+
+        if self._probe_models and self._probe_models.isRunning():
+            return
+        base_url = self.ed_base_url.text().strip()
+        if not base_url.startswith(("http://", "https://")):
+            self.lbl_err.setText("服务地址必须以 http:// 或 https:// 开头，无法测试")
+            return
+        if not self.ed_model.text().strip():
+            self.lbl_err.setText("模型 id 不能为空，无法测试")
+            return
+        self.lbl_err.setText("")
+        self.lbl_test.setStyleSheet("color:#6b7280;")
+        self.lbl_test.setText("正在测试连接…")
+        self.btn_test.setEnabled(False)
+        self._probe_models = _ModelProbeWorker(
+            base_url=base_url,
+            api_key=self.ed_api_key.text(),
+            model=self.ed_model.text().strip(),
+        )
+        self._probe_models.ok.connect(self._on_models_ok)
+        self._probe_models.err.connect(self._on_probe_fail)
+        self._probe_models.start()
+
+    def _on_models_ok(self, count: int) -> None:
+        """模型列出来了：服务与 Key 是通的，继续验模型 id 能不能真对话。"""
+
+        self.lbl_test.setText(f"服务可连（可见模型 {count} 个），正在测试对话…")
+        self._probe_chat = _ChatProbeWorker(
+            base_url=self.ed_base_url.text().strip(),
+            api_key=self.ed_api_key.text(),
+            model=self.ed_model.text().strip(),
+        )
+        self._probe_chat.ok.connect(self._on_chat_ok)
+        self._probe_chat.err.connect(self._on_probe_fail)
+        self._probe_chat.start()
+
+    def _on_chat_ok(self) -> None:
+        """执行_on_chat_ok相关逻辑。"""
+
+        self.btn_test.setEnabled(True)
+        self.lbl_test.setStyleSheet("color:#15803d;")
+        self.lbl_test.setText("连接正常，模型可对话")
+
+    def _on_probe_fail(self, err: str) -> None:
+        """执行_on_probe_fail相关逻辑。"""
+
+        self.btn_test.setEnabled(True)
+        self.lbl_test.setStyleSheet("color:#b42318;")
+        self.lbl_test.setText(f"连接失败：{err}")
+
+    def closeEvent(self, event) -> None:
+        """关窗时在跑的探测线程必须收掉：窗口先没了、信号后到，会打在已销毁的控件上。"""
+
+        for w in (self._probe_models, self._probe_chat):
+            if w is not None and w.isRunning():
+                w.quit()
+                w.wait(3000)
+        super().closeEvent(event)
 
     def values(self) -> dict | None:
         """把表单洗成一条干净预设（含思考强度选项列表）；由 normalize_model_entry 统一规则。"""
@@ -163,40 +318,27 @@ class ModelEditDialog(QDialog):
 
 
 class _ProbeWorker(QThread):
-    """探测必须离 GUI 线程：模型服务挂住时，设置窗口不能跟着冻住。"""
-    
-    ok = Signal(str, object)
-    err = Signal(str, str)
+    """探测必须离 GUI 线程：服务挂住时，设置窗口不能跟着冻住。"""
 
-    def __init__(self, *, kind: str, cfg: AppConfig) -> None:
+    ok = Signal(int)
+    err = Signal(str)
+
+    def __init__(self, *, cfg: AppConfig) -> None:
         """初始化对象。"""
-        
+
         super().__init__()
-        self.kind = kind
         self._cfg = cfg
 
     def run(self) -> None:
         """执行run相关逻辑。"""
-        
-        try:
-            if self.kind == "models":
-                import httpx
 
-                headers: dict[str, str] = {}
-                if self._cfg.llm_api_key:
-                    headers["Authorization"] = f"Bearer {self._cfg.llm_api_key}"
-                r = httpx.get(self._cfg.llm_base_url.rstrip("/") + "/models", headers=headers, timeout=8.0)
-                r.raise_for_status()
-                data = (r.json() or {}).get("data") or []
-                ids = [str(d.get("id")) for d in data if isinstance(d, dict) and d.get("id")]
-                self.ok.emit("models", ids)
-            else:
-                mcp = McpHttpClient(self._cfg.mcp_endpoint_url, timeout_seconds=8.0)
-                mcp.initialize()
-                tools = mcp.tools_list()
-                self.ok.emit("mcp", len(tools))
+        try:
+            mcp = McpHttpClient(self._cfg.mcp_endpoint_url, timeout_seconds=8.0)
+            mcp.initialize()
+            tools = mcp.tools_list()
+            self.ok.emit(len(tools))
         except Exception as e:
-            self.err.emit(self.kind, f"{type(e).__name__}: {e}")
+            self.err.emit(f"{type(e).__name__}: {e}")
 
 
 class SettingsDialog(QDialog):
@@ -285,75 +427,7 @@ class SettingsDialog(QDialog):
         return page
 
     def _tab_model(self) -> QWidget:
-        """模型与执行页：模型服务 → 上下文预算 → 执行规模 → 协同与时限。"""
-
-        svc_box, svc = self._section("模型服务")
-        self.ed_llm_base_url = QLineEdit(self._cfg.llm_base_url)
-        self.ed_llm_api_key = QLineEdit(self._cfg.llm_api_key)
-        self.ed_llm_api_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.btn_key_toggle = QPushButton("显示")
-        self.btn_key_toggle.setCheckable(True)
-        key_row = QHBoxLayout()
-        key_row.setSpacing(8)
-        key_row.addWidget(self.ed_llm_api_key, 1)
-        key_row.addWidget(self.btn_key_toggle)
-        key_wrap = QWidget()
-        key_wrap.setLayout(key_row)
-        self.cb_model = QComboBox()
-        self.cb_model.setEditable(True)
-        self.cb_model.addItem(self._cfg.llm_model)
-        self.btn_probe_models = QPushButton("读取模型列表")
-        self.lbl_models = QLabel("未读取；直接手输模型 id 也可以")
-        self.lbl_models.setObjectName("PanelMeta")
-        self.sp_temperature = QDoubleSpinBox()
-        self.sp_temperature.setRange(0.0, 2.0)
-        self.sp_temperature.setSingleStep(0.1)
-        self.sp_temperature.setDecimals(2)
-        self.sp_temperature.setValue(self._cfg.llm_temperature)
-
-        model_row = QHBoxLayout()
-        model_row.setSpacing(8)
-        model_row.addWidget(self.cb_model, 1)
-        model_row.addWidget(self.btn_probe_models)
-        model_wrap = QWidget()
-        model_wrap.setLayout(model_row)
-
-        svc.addRow("服务地址 Base URL", self.ed_llm_base_url)
-        svc.addRow("API Key", key_wrap)
-        svc.addRow("模型", model_wrap)
-        svc.addRow("", self.lbl_models)
-        svc.addRow("Temperature", self.sp_temperature)
-
-        # thinking 档位：固定的只有「思考/不思考」；强度各模型认的值不一样，不做下拉，
-        # 留一个人工填写的输入框（空=不发）。实测 thinking 是一轮耗时的主因
-        # （builder 单步 65–90s，关掉后 0.6–13s），所以放模型配置里给选。
-        self.cb_thinking_mode = QComboBox()
-        self.cb_thinking_mode.addItem("Auto（跟随模型默认）", "auto")
-        self.cb_thinking_mode.addItem("思考（显式开启）", "on")
-        self.cb_thinking_mode.addItem("不思考（关闭，最快）", "off")
-        want_mode = str(getattr(self._cfg, "llm_thinking_mode", "auto") or "auto")
-        idx = self.cb_thinking_mode.findData(want_mode if want_mode in THINKING_MODES else "auto")
-        self.cb_thinking_mode.setCurrentIndex(max(idx, 0))
-
-        # 强度框展示整份选项（逗号分隔）：顶层 llm_thinking_effort 只是其中生效的那个
-        _cur_opts = [str(o) for o in (getattr(self._cfg, "llm_thinking_effort_options", None) or []) if str(o).strip()]
-        _cur_eff = str(getattr(self._cfg, "llm_thinking_effort", "") or "").strip()
-        if _cur_eff and _cur_eff not in _cur_opts:
-            _cur_opts = [_cur_eff] + _cur_opts
-        self.ed_thinking_effort = QLineEdit(",".join(_cur_opts))
-        self.ed_thinking_effort.setPlaceholderText("留空 = 不发；可填多个用逗号分隔（如 low,high），首个为默认，其余在对话右下可切")
-        self.ed_thinking_effort.setEnabled(self.cb_thinking_mode.currentData() != "off")
-
-        thinking_hint = self._note(
-            "本机实测：thinking 是一轮耗时的主因（执行阶段单步开着思考 65–90 秒，关掉后 0.6–13 秒）。\n"
-            "「不思考」走网关实测唯一认的 thinking.type=disabled；服务不认这些参数时不会报错，只是照旧。\n"
-            "思考强度各模型认的值不一样（low/medium/high 或别的写法），所以不预设选项，人工填什么就发什么；\n"
-            "强度实测只能降约三成，介于思考与不思考之间；选了「不思考」时强度框停用，不参与发参。\n"
-            "关掉思考后模型选工具会更保守（先查状态再动手），复杂图若变笨可切回 Auto 或填个强度。"
-        )
-        svc.addRow("Thinking Mode", self.cb_thinking_mode)
-        svc.addRow("思考强度", self.ed_thinking_effort)
-        svc.addRow("", thinking_hint)
+        """模型与执行页：已存模型 → 上下文预算 → 执行规模 → 协同与时限。"""
 
         # 上下文预算：0=不限（默认）。它只管"发给模型的这份消息列表少带一点"，
         # 服务端的真实窗口不在这里改，界面不许把它说成设置了窗口。
@@ -439,16 +513,8 @@ class SettingsDialog(QDialog):
         # 三阶段/墙钟/读空闲超时同属调参与排障口径：客户界面整段不显示，值仍由 _draft 原样带回
         sync_box.setVisible(self._dev)
 
-        self.btn_probe_models.clicked.connect(lambda: self._probe_start("models"))
-        self.btn_key_toggle.toggled.connect(self._on_toggle_key)
-        self.ed_llm_base_url.editingFinished.connect(self._refresh_urls)
-        self.ed_llm_api_key.editingFinished.connect(self._refresh_urls)
-        self.cb_thinking_mode.currentIndexChanged.connect(
-            lambda: self.ed_thinking_effort.setEnabled(self.cb_thinking_mode.currentData() != "off")
-        )
-
         # 已存模型：多条模型预设存在这里，对话输入区右下的下拉切换的就是这份列表。
-        # 增改都在子窗口（ModelEditDialog）里做，不再借「模型服务」表单当编辑器。
+        # 增删改都在子窗口（ModelEditDialog）里做，模型参数的唯一编辑入口就是这里。
         lib_box, lib = self._section("已存模型（对话右下可切换）")
         self.lst_models = QListWidget()
         self.lst_models.setMaximumHeight(140)
@@ -469,8 +535,8 @@ class SettingsDialog(QDialog):
         lib.addRow("", lib_btns_wrap)
         lib.addRow("", self._note(
             "每条都是一套完整预设（服务地址 / Key / 模型 id / 温度 / thinking 档位与强度），新增和编辑都在子窗口里做。\n"
-            "「使用此模型」把它的参数填进下面的表单，保存后它就是当前模型；对话右下也能随时切。\n"
-            "改了下面「模型服务」的参数并保存时，当前激活那条预设会自动同步更新，对话右下的思考强度选项也跟着变。"
+            "「使用此模型」把它设为当前模型，点「保存」后生效；对话右下也能随时切换。\n"
+            "thinking 档位与强度选项在「新增模型 / 编辑所选」子窗口里按模型配置。"
         ))
         self._refresh_model_list()
         self.btn_model_add.clicked.connect(self._add_model)
@@ -478,7 +544,7 @@ class SettingsDialog(QDialog):
         self.btn_model_delete.clicked.connect(self._delete_selected_model)
         self.btn_model_use.clicked.connect(self._use_selected_model)
 
-        return self._page(lib_box, svc_box, ctx_box, caps_box, sync_box)
+        return self._page(lib_box, ctx_box, caps_box, sync_box)
 
     # ---------- 已存模型列表 ----------
     def _refresh_model_list(self, select_name: str = "") -> None:
@@ -502,47 +568,26 @@ class SettingsDialog(QDialog):
         item = self.lst_models.currentItem()
         return str(item.data(Qt.ItemDataRole.UserRole) or "") if item else ""
 
-    def _form_model_values(self) -> dict[str, Any]:
-        """把「模型服务」表单当前的六项读成一条预设。"""
+    def _seed_values(self) -> dict[str, Any]:
+        """「新增模型」子窗口的默认参数：优先取当前激活那条预设，没有就取运行中的顶层标量。"""
 
-        effort_opts = split_effort_options(self.ed_thinking_effort.text())
+        entry = next((e for e in self._model_entries if str(e.get("name") or "") == self._active_model_name), None)
+        if entry is not None:
+            return dict(entry)
         return {
-            "name": "",
-            "base_url": self.ed_llm_base_url.text().strip(),
-            "api_key": self.ed_llm_api_key.text().strip(),
-            "model": self.cb_model.currentText().strip(),
-            "temperature": float(self.sp_temperature.value()),
-            "thinking_mode": str(self.cb_thinking_mode.currentData() or "auto"),
-            # 预设里存整份选项列表；生效值是首个（对话右下可切到其余）
-            "thinking_effort": effort_opts[0] if effort_opts else "",
-            "thinking_effort_options": effort_opts,
+            "base_url": self._cfg.llm_base_url,
+            "api_key": self._cfg.llm_api_key,
+            "model": self._cfg.llm_model,
+            "temperature": self._cfg.llm_temperature,
+            "thinking_mode": getattr(self._cfg, "llm_thinking_mode", "auto"),
+            "thinking_effort": getattr(self._cfg, "llm_thinking_effort", ""),
+            "thinking_effort_options": getattr(self._cfg, "llm_thinking_effort_options", None),
         }
 
-    def _load_entry_into_form(self, entry: dict[str, Any]) -> None:
-        """把一条预设填进「模型服务」表单：选中列表某条时先看一眼它配的是什么。"""
-
-        self.ed_llm_base_url.setText(str(entry.get("base_url") or ""))
-        self.ed_llm_api_key.setText(str(entry.get("api_key") or ""))
-        self.cb_model.setCurrentText(str(entry.get("model") or ""))
-        try:
-            self.sp_temperature.setValue(float(entry.get("temperature", 0.2)))
-        except (TypeError, ValueError):
-            pass
-        mode = str(entry.get("thinking_mode") or "auto")
-        idx = self.cb_thinking_mode.findData(mode if mode in THINKING_MODES else "auto")
-        self.cb_thinking_mode.setCurrentIndex(max(idx, 0))
-        # 表单里回填整份选项（逗号分隔）；老预设只有单值时原样显示
-        opts = [str(o) for o in (entry.get("thinking_effort_options") or []) if str(o).strip()]
-        eff = str(entry.get("thinking_effort") or "").strip()
-        if eff and eff not in opts:
-            opts = [eff] + opts
-        self.ed_thinking_effort.setText(",".join(opts))
-        self.ed_thinking_effort.setEnabled(self.cb_thinking_mode.currentData() != "off")
-
     def _add_model(self) -> None:
-        """新增预设：字段在子窗口里填，默认值取「模型服务」当前表单。"""
+        """新增预设：字段在子窗口里填，默认值取当前激活模型或运行配置。"""
 
-        dlg = ModelEditDialog(self, None, self._form_model_values())
+        dlg = ModelEditDialog(self, None, self._seed_values())
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         entry = dlg.values()
@@ -559,7 +604,7 @@ class SettingsDialog(QDialog):
         self.lbl_msg.setStyleSheet("color:#15803d;")
 
     def _edit_selected_model(self) -> None:
-        """编辑所选：整条参数在子窗口里改；改名会跟着换激活名；改的正是激活那条时表单同步刷新。"""
+        """编辑所选：整条参数在子窗口里改；改名会跟着换激活名。"""
 
         name = self._selected_model_name()
         idx = next((i for i, e in enumerate(self._model_entries) if str(e.get("name") or "") == name), -1)
@@ -581,7 +626,6 @@ class SettingsDialog(QDialog):
         self._model_entries[idx] = new
         if self._active_model_name == name:
             self._active_model_name = new_name
-            self._load_entry_into_form(new)
         self._refresh_model_list(select_name=new_name)
         self.lbl_msg.setText(f"已修改模型「{new_name}」，点「保存」写入配置")
         self.lbl_msg.setStyleSheet("color:#15803d;")
@@ -602,7 +646,7 @@ class SettingsDialog(QDialog):
         self.lbl_msg.setStyleSheet("color:#15803d;")
 
     def _use_selected_model(self) -> None:
-        """把所选预设标为当前模型并把参数填进表单；真正生效在点「保存」之后。"""
+        """把所选预设标为当前模型；保存后它的参数就复制进运行配置。"""
 
         name = self._selected_model_name()
         entry = next((e for e in self._model_entries if str(e.get("name") or "") == name), None)
@@ -611,16 +655,9 @@ class SettingsDialog(QDialog):
             self.lbl_msg.setStyleSheet("color:#b42318;")
             return
         self._active_model_name = name
-        self._load_entry_into_form(entry)
         self._refresh_model_list(select_name=name)
         self.lbl_msg.setText(f"当前模型已选「{name}」，点「保存」后生效")
         self.lbl_msg.setStyleSheet("color:#15803d;")
-
-    def _on_toggle_key(self, shown: bool) -> None:
-        """执行_on_toggle_key相关逻辑。"""
-        
-        self.ed_llm_api_key.setEchoMode(QLineEdit.EchoMode.Normal if shown else QLineEdit.EchoMode.Password)
-        self.btn_key_toggle.setText("隐藏" if shown else "显示")
 
     def _tab_conn(self) -> QWidget:
         """CAD 连接页：后端档位与三个 MCP 端点。"""
@@ -661,7 +698,7 @@ class SettingsDialog(QDialog):
         else:
             form.addRow("", self._note("选「当前后端」就会连到对应的 CAD；连接地址由程序自动配好，不需要手填。"))
 
-        self.btn_probe_mcp.clicked.connect(lambda: self._probe_start("mcp"))
+        self.btn_probe_mcp.clicked.connect(self._probe_start)
         self.cb_mcp_profile.currentIndexChanged.connect(self._refresh_urls)
         self.ed_mcp_autocad.editingFinished.connect(self._refresh_urls)
         self.ed_mcp_zwcad.editingFinished.connect(self._refresh_urls)
@@ -723,29 +760,35 @@ class SettingsDialog(QDialog):
         zwcad_url = self.ed_mcp_zwcad.text().strip()
         freecad_url = self.ed_mcp_freecad.text().strip()
         active = resolve_endpoint(profile, autocad_url, zwcad_url, freecad_url)
-        # 思考强度：表单里是整份选项；生效值优先保住当前正在用的那个（右下下拉切出来的），
-        # 它已被用户从选项里删掉时才回退到首个
-        effort_opts = split_effort_options(self.ed_thinking_effort.text())
+        # 顶层 llm_* 标量就是运行参数：有激活预设就以它为准（与对话右下切模型同一套复制规则）；
+        # 没有激活预设就保留当前配置原样，保存不会把运行参数打回默认。
+        # 思考强度优先保住当前正在用的那个（右下下拉切出来的），它已被删出选项时才回退到首个
+        entry = next((e for e in self._model_entries if str(e.get("name") or "") == self._active_model_name), None)
+        if entry is not None:
+            llm_base_url = str(entry.get("base_url") or "").strip() or self._cfg.llm_base_url
+            llm_api_key = str(entry.get("api_key") or "")
+            llm_model = str(entry.get("model") or "").strip() or self._cfg.llm_model
+            try:
+                llm_temperature = float(entry.get("temperature", self._cfg.llm_temperature))
+            except (TypeError, ValueError):
+                llm_temperature = self._cfg.llm_temperature
+            llm_thinking_mode = str(entry.get("thinking_mode") or "auto")
+            effort_opts = [str(o) for o in (entry.get("thinking_effort_options") or []) if str(o).strip()]
+        else:
+            llm_base_url = self._cfg.llm_base_url
+            llm_api_key = self._cfg.llm_api_key
+            llm_model = self._cfg.llm_model
+            llm_temperature = self._cfg.llm_temperature
+            llm_thinking_mode = str(getattr(self._cfg, "llm_thinking_mode", "auto") or "auto")
+            effort_opts = [str(o) for o in (getattr(self._cfg, "llm_thinking_effort_options", None) or []) if str(o).strip()]
         cur_effort = str(self._cfg.llm_thinking_effort or "").strip()
         effort = cur_effort if cur_effort in effort_opts else (effort_opts[0] if effort_opts else "")
-        # 模型库：用户在「模型服务」里改的参数保存时同步进当前激活那条预设，
-        # 两边不一致就是「设置了但右下不跟着变」的根源
-        draft_models = [dict(e) for e in self._model_entries]
-        if self._active_model_name:
-            seed = self._form_model_values()
-            seed["name"] = self._active_model_name
-            for i, e in enumerate(draft_models):
-                if str(e.get("name") or "") == self._active_model_name:
-                    merged = dict(e)
-                    merged.update(seed)
-                    draft_models[i] = merged
-                    break
         return AppConfig(
             llm_provider=self._cfg.llm_provider,
-            llm_base_url=self.ed_llm_base_url.text().strip(),
-            llm_api_key=self.ed_llm_api_key.text().strip(),
-            llm_model=self.cb_model.currentText().strip(),
-            llm_temperature=float(self.sp_temperature.value()),
+            llm_base_url=llm_base_url,
+            llm_api_key=llm_api_key,
+            llm_model=llm_model,
+            llm_temperature=llm_temperature,
             mcp_endpoint_url=active,
             mcp_endpoint_autocad_url=autocad_url,
             mcp_endpoint_zwcad_url=zwcad_url,
@@ -766,12 +809,12 @@ class SettingsDialog(QDialog):
             builder_max_iters=int(self.sp_builder_iters.value()),
             builder_max_tool_calls=int(self.sp_builder_calls.value()),
             read_limit_default=int(self.sp_read_limit.value()),
-            llm_thinking_mode=str(self.cb_thinking_mode.currentData() or "auto"),
+            llm_thinking_mode=llm_thinking_mode,
             # 顶层生效值是单值；整份选项另存 llm_thinking_effort_options，右下下拉与发参各取所需
             llm_thinking_effort=effort,
             llm_thinking_effort_options=effort_opts,
             # 模型库与激活名必须一起带上：漏了任何一次保存都会把用户存的模型清掉
-            llm_models=draft_models,
+            llm_models=[dict(e) for e in self._model_entries],
             llm_active_model=self._active_model_name,
             # 开发模式界面上没有控件，但保存时必须原样带回去，否则一点保存就把它关掉了
             developer_mode=bool(getattr(self._cfg, "developer_mode", False)),
@@ -803,52 +846,30 @@ class SettingsDialog(QDialog):
         
         return self._draft()
 
-    def _probe_start(self, kind: str) -> None:
+    def _probe_start(self) -> None:
         """执行_probe_start相关逻辑。"""
         
         if self._probe and self._probe.isRunning():
             return
         cfg = self._draft()
-        if kind == "models" and not cfg.llm_base_url.startswith(("http://", "https://")):
-            self.lbl_models.setText("服务地址不合法，先填 http:// 开头的地址")
-            return
-        if kind == "mcp" and not cfg.mcp_endpoint_url.startswith(("http://", "https://")):
+        if not cfg.mcp_endpoint_url.startswith(("http://", "https://")):
             self.lbl_mcp.setText("MCP 端点不合法")
             return
-        self.btn_probe_models.setEnabled(kind != "models")
-        self.btn_probe_mcp.setEnabled(kind != "mcp")
-        if kind == "models":
-            self.lbl_models.setText("正在读取…")
-        else:
-            self.lbl_mcp.setText("正在探测…")
-        self._probe = _ProbeWorker(kind=kind, cfg=cfg)
+        self.btn_probe_mcp.setEnabled(False)
+        self.lbl_mcp.setText("正在探测…")
+        self._probe = _ProbeWorker(cfg=cfg)
         self._probe.ok.connect(self._on_probe_ok)
         self._probe.err.connect(self._on_probe_err)
         self._probe.start()
 
-    def _on_probe_ok(self, kind: str, payload: Any) -> None:
+    def _on_probe_ok(self, count: int) -> None:
         """执行_on_probe_ok相关逻辑。"""
         
-        self.btn_probe_models.setEnabled(True)
         self.btn_probe_mcp.setEnabled(True)
-        if kind == "models":
-            ids = list(payload or [])
-            current = self.cb_model.currentText()
-            self.cb_model.blockSignals(True)
-            self.cb_model.clear()
-            self.cb_model.addItems(ids if ids else [current])
-            self.cb_model.setCurrentText(current)
-            self.cb_model.blockSignals(False)
-            self.lbl_models.setText(f"服务上有 {len(ids)} 个模型，可直接在下拉里选")
-        else:
-            self.lbl_mcp.setText(f"MCP 正常，可见工具 {payload} 个")
+        self.lbl_mcp.setText(f"MCP 正常，可见工具 {count} 个")
 
-    def _on_probe_err(self, kind: str, err: str) -> None:
+    def _on_probe_err(self, err: str) -> None:
         """执行_on_probe_err相关逻辑。"""
         
-        self.btn_probe_models.setEnabled(True)
         self.btn_probe_mcp.setEnabled(True)
-        if kind == "models":
-            self.lbl_models.setText(f"读取失败：{err}")
-        else:
-            self.lbl_mcp.setText(f"连接失败：{err}")
+        self.lbl_mcp.setText(f"连接失败：{err}")

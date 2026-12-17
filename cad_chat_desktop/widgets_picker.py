@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from PySide6.QtCore import QPoint, Qt, QSize, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -43,6 +43,9 @@ RIGHT_COL_W = 200
 
 _THINK_LABEL_AUTO = "思考：默认（跟随模型）"
 _THINK_LABEL_OFF = "思考：关闭（最快）"
+# 当前项的勾选标记：右对齐矢量对勾，勾列定宽（系统菜单同款），行首文本不随选中移动
+_CHECK_GUTTER = 24
+_CURRENT_ACCENT = "#175cd3"
 
 _ROLE_VALUE = Qt.ItemDataRole.UserRole
 _ROLE_CURRENT = Qt.ItemDataRole.UserRole + 1
@@ -59,10 +62,6 @@ class ModelCard:
     thinking_mode: str = "auto"
     thinking_effort: str = ""
     effort_options: list[str] = field(default_factory=list)
-    active: bool = False
-
-    def title(self) -> str:
-        return f"✓ {self.name}" if self.active else self.name
 
     def subtitle(self) -> str:
         return f"{self.model_id or '（无模型 id）'} @ {self.base_url or '（未配服务地址）'}"
@@ -80,10 +79,13 @@ class ModelCard:
         return "\n".join(bits)
 
 
-def model_cards(entries: Any, active_name: str) -> list[ModelCard]:
-    """把 `cfg.llm_models` 那批 dict 洗成卡片；脏条目直接丢，不猜默认。"""
+def model_cards(entries: Any) -> list[ModelCard]:
+    """把 `cfg.llm_models` 那批 dict 洗成卡片；脏条目直接丢，不猜默认。
 
-    want = str(active_name or "").strip()
+    「当前选中」不记在卡片上：浮层打开时按 choice 现算（`_ROLE_CURRENT`），
+    卡片只带数据，避免两处各打一个勾叠成「✓ ✓」。
+    """
+
     out: list[ModelCard] = []
     for entry in entries or []:
         if not isinstance(entry, dict):
@@ -105,7 +107,6 @@ def model_cards(entries: Any, active_name: str) -> list[ModelCard]:
                 thinking_mode=str(entry.get("thinking_mode") or "auto"),
                 thinking_effort=str(entry.get("thinking_effort") or "").strip(),
                 effort_options=opts,
-                active=name == want,
             )
         )
     return out
@@ -222,11 +223,13 @@ def option_row_height(font: QFont) -> int:
 
 
 class ChoiceDelegate(QStyledItemDelegate):
-    """背景与文本全部自己画：单行文本按字体度量放基线，两头省略。
+    """背景与文本全部自己画：单行文本按字体度量放基线，右端省略。
 
     绝不走 `super().paint` 再补文本：QSS 的 item 背景是透明的，hover/选中切换时
     视图只局部重绘，旧文字不清屏，补画一次就叠一层鬼影（重叠 bug 的根因）。
     这里先把整格填成不透明底色（选中 #eef4ff / 其余白），文本永远只画一遍。
+    当前项照系统菜单的惯例：右对齐矢量对勾 + 强调色文本、不加粗；
+    勾列定宽且每行都预留，文本起点不随选中移动，也不会再叠出第二个勾。
     """
 
     def __init__(self, row_height: int, parent=None) -> None:
@@ -247,22 +250,33 @@ class ChoiceDelegate(QStyledItemDelegate):
             painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 6, 6)
         else:
             painter.fillRect(rect, QColor("#ffffff"))
+        fm = QFontMetrics(painter.font())
+        # 右侧勾列对所有行都预留定宽：文本起点与可用宽度和是否当前项无关
+        avail = max(16, rect.width() - 8 - _CHECK_GUTTER - 4)
         x = rect.left() + 8
-        avail = max(16, rect.width() - 16)
-        f = painter.font()
-        text = str(index.data() or "")
-        if current:
-            text = "✓ " + text
-            f_o = QFont(f)
-            f_o.setBold(True)
-            fm = QFontMetrics(f_o)
-            painter.setFont(f_o)
-        else:
-            fm = QFontMetrics(f)
-            painter.setFont(f)
-        painter.setPen(QColor("#175cd3") if current else QColor("#1d2939"))
+        painter.setPen(QColor(_CURRENT_ACCENT) if current else QColor("#1d2939"))
         y = rect.top() + max(4, (rect.height() - fm.height()) // 2) + fm.ascent()
-        painter.drawText(x, y, fm.elidedText(text, Qt.TextElideMode.ElideRight, avail))
+        painter.drawText(x, y, fm.elidedText(str(index.data() or ""), Qt.TextElideMode.ElideRight, avail))
+        if current:
+            self._paint_check(painter, rect)
+        painter.restore()
+
+    @staticmethod
+    def _paint_check(painter: QPainter, rect) -> None:
+        """勾列内右对齐的矢量对勾：比文本字形「✓」更挺，任意 DPI 不发虚，也不占文本排版。"""
+
+        cx = rect.right() - 8 - _CHECK_GUTTER // 2
+        cy = rect.center().y()
+        pen = QPen(QColor(_CURRENT_ACCENT), 2.0)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.save()
+        painter.setPen(pen)
+        path = QPainterPath()
+        path.moveTo(cx - 5.0, cy)
+        path.lineTo(cx - 1.5, cy + 3.5)
+        path.lineTo(cx + 5.0, cy - 4.0)
+        painter.drawPath(path)
         painter.restore()
 
 
@@ -363,7 +377,8 @@ class ComposerPickerPopup(QFrame):
         self._choice = str(choice or "")
         self.list_model.clear()
         for c in self._cards:
-            row = QListWidgetItem(c.title())
+            # 行文本只放模型名；「当前」由委托在右侧勾列里画，不再往文本里拼 ✓
+            row = QListWidgetItem(c.name)
             row.setData(_ROLE_VALUE, c.name)
             row.setData(_ROLE_CURRENT, 1 if c.name == self._choice else 0)
             # 行上只画模型名；地址 / 温度 / thinking 收进 tooltip，悬停才看

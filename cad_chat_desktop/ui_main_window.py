@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QDateTime, QEvent, QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication, QTextCursor
+from PySide6.QtGui import QGuiApplication, QIcon, QTextCursor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -103,6 +103,20 @@ def _std_icon(win: QMainWindow, name: str):
     """执行_std_icon相关逻辑。"""
     
     return win.style().standardIcon(getattr(QStyle.StandardPixmap, name))
+
+
+def app_icon() -> QIcon:
+    """应用窗口图标：与安装包/快捷方式同一套品牌图标（assets/app_icon.ico，多尺寸帧）。
+
+    文件缺失时退回系统默认图标，保证窗口照常能开。
+    """
+
+    p = Path(__file__).resolve().parent / "assets" / "app_icon.ico"
+    if p.exists():
+        ic = QIcon(str(p))
+        if not ic.isNull():
+            return ic
+    return QApplication.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
 
 
 # 能当图纸参考送进模型的图片后缀：拖拽与附件去重都按这一份判，别两处各写一遍
@@ -588,11 +602,12 @@ class MainWindow(QMainWindow):
     thinking_mode_changed = Signal(str)
 
     def __init__(self, developer_mode: bool = False) -> None:
-        """初始化对象。developer_mode=False（客户默认）时工具页/日志页等开发项一律不建、不显示。"""
+        """初始化对象。developer_mode=False（客户默认）时日志页等开发项一律不建、不显示；
+        工具页（MCP 工具清单）是对客功能，默认就挂上。"""
         
         super().__init__()
         self.setWindowTitle("CAD 绘图工作台")
-        self.setWindowIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon))
+        self.setWindowIcon(app_icon())
         # 顶栏一排控件要 680，中栏按 minimumWidth 排开才刚好放得下（再窄就截按钮文字）
         self.setMinimumSize(1280, 760)
 
@@ -600,8 +615,8 @@ class MainWindow(QMainWindow):
         # 右面板各页按 key 存着：菜单与内部跳转都按页找，不许写死 tab 下标——
         # 客户界面少两页，下标一写死就会跳到错的页上
         self._right_tab_widgets: dict[str, QWidget] = {}
-        # 不挂上标签页的开发页（工具页/日志页）宿主要留着引用：宿主被 Python 回收时它下面的
-        # 控件会一起没了，而 set_tools / append_log 照旧要往这些控件里写
+        # 不挂上标签页的开发页（日志页）宿主要留着引用：宿主被 Python 回收时它下面的
+        # 控件会一起没了，而 append_log 照旧要往这些控件里写
         self._dev_only_hosts: list[QWidget] = []
         self._right_min_width = 330
         self._right_last_size = 420
@@ -692,7 +707,7 @@ class MainWindow(QMainWindow):
         # 页名到 key：真正的页在 _build_right_panel 里才建出来，所以这里只挂 key，点了再按 key 找
         pages = [("状态页", "health"), ("工具页", "tools"), ("技能页", "skills"), ("日志页", "logs")]
         for label, key in pages:
-            if not self._developer_mode and key in ("tools", "logs"):
+            if not self._developer_mode and key == "logs":
                 continue
             act = menu_view.addAction(label)
             act.triggered.connect(lambda _=False, k=key: self._goto_right_tab(k))
@@ -862,12 +877,9 @@ class MainWindow(QMainWindow):
         tl.addWidget(self.edit_tool_search)
         tl.addWidget(self.lbl_tools_count)
         tl.addWidget(self.tools_tree, 1)
-        # 工具页只给开发者：客户看不到原始工具名/参数表，也看不到「工具 N 个」这条计数。
-        # 控件照旧建出来（set_tools 还要往里写），不 addTab 就永远不会显示
-        self._dev_only_hosts.append(tools_host)
-        if self._developer_mode:
-            self.right_tabs.addTab(tools_host, "工具")
-            self._right_tab_widgets["tools"] = tools_host
+        # MCP 工具清单是对客功能：默认安装也要能看见当前挂了哪些工具，工具页不再只给开发者
+        self.right_tabs.addTab(tools_host, "工具")
+        self._right_tab_widgets["tools"] = tools_host
 
         # 技能
         self.skills_panel = QWidget()
@@ -2128,7 +2140,7 @@ class MainWindow(QMainWindow):
     def set_model_choices(self, entries: list[dict], active_name: str, current_model_id: str) -> None:
         """把模型库灌进浮层与模型按钮文案；库里没东西时按钮直说未配置，且不发任何切换信号。"""
 
-        self._model_cards = model_cards(entries, active_name)
+        self._model_cards = model_cards(entries)
         names = [c.name for c in self._model_cards]
         want = str(active_name or "").strip()
         # 库里没有标记为激活的那条时按第一条显示：按钮上永远显示"视觉上选中的"那条

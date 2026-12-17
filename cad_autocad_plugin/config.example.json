@@ -1,5 +1,5 @@
 {
-  "token": "change-me",
+  "token": "",
   "port": 56100,
   "export_whitelist_dir": "exports",
   "cjk_font_mode": "auto",

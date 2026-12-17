@@ -69,7 +69,7 @@
 - 原因：`CAD_BRIDGE_MODE` 的默认值是 `http`（不是 `mock`），不设变量就会去连 `127.0.0.1:56100` 的插件
   - 自测不接 CAD：`$env:CAD_BRIDGE_MODE="mock"`
   - 接插件：确认插件已在 CAD 里 `NETLOAD` 并监听，`GET http://127.0.0.1:56100/health` 能通
-- 插件 token 陷阱：`config.example.json` 里写的是 `change-me`，而服务端 `CAD_PLUGIN_TOKEN` 默认为空。照抄示例不改任何一边 → 401。两边必须一致，或都为空（空=不鉴权）
+- 插件 token 陷阱：插件 `config.json` 的 token 是鉴权唯一事实来源，启动器（DrawMCP.vbs）启动时把它同步给服务端 `CAD_PLUGIN_TOKEN`，两边永远一致。旧版安装器曾把示例的 `change-me` 写进 config.json 而服务端默认空 token 不发 Bearer → 401；现在启动器会带上插件配置里的 token，空=不鉴权
 
 ## 10) 设置改了不生效 / 重启后回到默认
 
